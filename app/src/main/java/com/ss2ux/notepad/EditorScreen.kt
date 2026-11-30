@@ -18,6 +18,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -269,6 +272,9 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
     var searchOpen by remember { mutableStateOf(false) }
     var searchValue by remember { mutableStateOf(TextFieldValue("")) }
     var replaceOpen by remember { mutableStateOf(false) }
+    var lineSelectOpen by remember { mutableStateOf(false) }
+    var lineStartStr by remember { mutableStateOf("1") }
+    var lineEndStr by remember { mutableStateOf("1") }
     var replaceValue by remember { mutableStateOf(TextFieldValue("")) }
     var pendingReplaceAll by remember { mutableStateOf<Int?>(null) }
     var reloadDialog by remember { mutableStateOf(false) }
@@ -806,6 +812,7 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
                     edit.requestFocus()
                     edit.selectAll()
                 },
+                onLineSelect = { lineSelectOpen = true },
                 onSave = { save() },
                 onSaveAs = { saveAs() }
             )
@@ -813,6 +820,28 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            // 브라우저처럼 여러 파일 탭
+            TabStrip(
+                tabs = vm.tabs,
+                activeIdx = vm.activeIdx,
+                epoch = vm.tabsEpoch,
+                onSelect = { i ->
+                    if (i == vm.activeIdx) return@TabStrip
+                    vm.stash(edit.text.toString(), edit.selectionStart, edit.selectionEnd, edit.scrollY)
+                    vm.selectTab(i)
+                },
+                onClose = { i ->
+                    val wasActive = i == vm.activeIdx
+                    if (wasActive) {
+                        vm.stash(edit.text.toString(), edit.selectionStart, edit.selectionEnd, edit.scrollY)
+                    }
+                    val dirtyTab = vm.tabs.getOrNull(i)?.dirty == true
+                    if (dirtyTab) {
+                        // 간단히: 수정된 탭도 닫기 허용(저장은 사용자가 먼저)
+                    }
+                    vm.closeTab(i)
+                }
+            )
             if (searchOpen) {
                 SearchBar(
                     value = searchValue,
@@ -849,6 +878,60 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
                 VerticalScrollbar(metrics, trackPx) { y -> edit.scrollToY(y) }
             }
         }
+    }
+
+
+    if (lineSelectOpen) {
+        AlertDialog(
+            onDismissRequest = { lineSelectOpen = false },
+            title = { Text("줄 번호로 선택") },
+            text = {
+                Column {
+                    Text("시작 줄과 끝 줄을 입력하면 그 구간이 선택돼요.", fontSize = 13.sp)
+                    BasicTextField(
+                        value = lineStartStr,
+                        onValueChange = { lineStartStr = it.filter { c -> c.isDigit() }.take(8) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp)
+                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+                            .padding(12.dp),
+                        singleLine = true,
+                        textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp),
+                        decorationBox = { inner ->
+                            if (lineStartStr.isEmpty()) Text("시작 줄", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            inner()
+                        }
+                    )
+                    BasicTextField(
+                        value = lineEndStr,
+                        onValueChange = { lineEndStr = it.filter { c -> c.isDigit() }.take(8) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+                            .padding(12.dp),
+                        singleLine = true,
+                        textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp),
+                        decorationBox = { inner ->
+                            if (lineEndStr.isEmpty()) Text("끝 줄", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            inner()
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val a = lineStartStr.toIntOrNull() ?: 1
+                    val b = lineEndStr.toIntOrNull() ?: a
+                    lineSelectOpen = false
+                    edit.selectLineRange(a, b)
+                }) { Text("선택") }
+            },
+            dismissButton = {
+                TextButton(onClick = { lineSelectOpen = false }) { Text("취소") }
+            }
+        )
     }
 
     pendingReplaceAll?.let { n ->
@@ -917,6 +1000,7 @@ private fun BottomBar(
     onReload: () -> Unit,
     onSearch: () -> Unit,
     onSelectAll: () -> Unit,
+    onLineSelect: () -> Unit,
     onSave: () -> Unit,
     onSaveAs: () -> Unit
 ) {
@@ -931,6 +1015,7 @@ private fun BottomBar(
             BarButton(Icons.Outlined.Refresh, "파일에서 다시 불러오기", enabled = canReload, accent = reloadAccent, onClick = onReload)
             BarButton(Icons.Outlined.Search, "검색", accent = searchOpen, onClick = onSearch)
             BarButton(Icons.Outlined.SelectAll, "전체 선택", onClick = onSelectAll)
+            BarButton(Icons.Outlined.FormatListNumbered, "줄 선택", onClick = onLineSelect)
             BarButton(Icons.Outlined.Save, "저장", onClick = onSave)
             BarButton(Icons.Outlined.SaveAs, "다른 이름으로 저장", onClick = onSaveAs)
         }
@@ -1120,5 +1205,64 @@ private fun BoxScope.VerticalScrollbar(m: ScrollMetrics, trackPx: Float, onScrol
                 .clip(RoundedCornerShape(50))
                 .background(MaterialTheme.colorScheme.onSurface.copy(alpha = alpha))
         )
+    }
+}
+
+
+@Composable
+private fun TabStrip(
+    tabs: List<EditorTab>,
+    activeIdx: Int,
+    epoch: Int,
+    onSelect: (Int) -> Unit,
+    onClose: (Int) -> Unit
+) {
+    // epoch 로 리컴포즈 유도
+    @Suppress("UNUSED_EXPRESSION")
+    epoch
+    if (tabs.isEmpty()) return
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        tabs.forEachIndexed { i, tab ->
+            val active = i == activeIdx
+            Row(
+                Modifier
+                    .padding(horizontal = 2.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        if (active) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surface
+                    )
+                    .clickable { onSelect(i) }
+                    .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    (if (tab.dirty) "* " else "") + tab.name,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontSize = 13.sp,
+                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.widthIn(max = 140.dp)
+                )
+                IconButton(
+                    onClick = { onClose(i) },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.Close,
+                        contentDescription = "탭 닫기",
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
     }
 }

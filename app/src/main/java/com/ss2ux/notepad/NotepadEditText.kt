@@ -1,11 +1,14 @@
 package com.ss2ux.notepad
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
-import android.text.TextPaint
 import android.text.style.CharacterStyle
 import android.text.style.UpdateAppearance
+import android.text.TextPaint
 import android.util.TypedValue
 import android.view.ActionMode
 import android.view.GestureDetector
@@ -21,28 +24,20 @@ import android.widget.OverScroller
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** 선택 메뉴에서 고른 번역 엔진 */
 enum class TranslateEngine { DEEPL, GOOGLE }
 
 /**
- * 글이 아주 길어도 빠르게 고칠 수 있도록 Compose 글자칸 대신 쓰는 안드로이드 기본 EditText.
- * 기본 EditText 는 고친 문단만 다시 배치하고, 커서 따라가기·선택 핸들·붙여넣기도 시스템이 처리한다.
- * 여기에 (1) 손가락을 튕겨 넘기는 스크롤, (2) 원하는 위치로 화면 옮기기, (3) 스크롤바 갱신 알림을 더했다.
- * 선택 드래그 메뉴에 DeepL / Google 번역 항목을 붙인다.
+ * 긴 글용 EditText.
+ * - 플링 스크롤, 커서 보이기
+ * - 선택 드래그가 화면 가장자리로 가면 자동 스크롤
+ * - 왼쪽 줄 번호
  */
 class NotepadEditText(context: Context) : EditText(context) {
 
-    /** 스크롤 위치/크기/글자가 바뀌어 스크롤바를 다시 그려야 할 때 */
     var onMetrics: (() -> Unit)? = null
-    /** 커서/선택이 바뀔 때 (start, end) */
     var onSelection: ((Int, Int) -> Unit)? = null
-    /** 뒤로(Ctrl+Z) / 앞으로(Ctrl+Shift+Z, Ctrl+Y). 안드로이드 기본 undo 대신 앱의 기록을 쓴다. */
     var onUndo: (() -> Unit)? = null
     var onRedo: (() -> Unit)? = null
-    /**
-     * 선택 메뉴에서 번역을 눌렀을 때.
-     * (엔진, 선택된 글, 시작 오프셋, 끝 오프셋)
-     */
     var onTranslate: ((TranslateEngine, String, Int, Int) -> Unit)? = null
 
     private var accent = 0
@@ -66,10 +61,35 @@ class NotepadEditText(context: Context) : EditText(context) {
         }
     })
 
+    // 선택 드래그 가장자리 자동 스크롤
+    private var edgeDir = 0 // -1 up, +1 down, 0 stop
+    private val edgeScroll = object : Runnable {
+        override fun run() {
+            if (edgeDir == 0) return
+            val step = dp(12f) * edgeDir
+            val next = (scrollY + step).coerceIn(0, maxScrollY())
+            if (next != scrollY) {
+                scrollTo(0, next)
+                // 선택 끝점을 손가락 위치에 맞춰 연장하려면 시스템이 처리 중이므로
+                // 스크롤만 하고 다음 프레임에 다시
+            }
+            postOnAnimation(this)
+        }
+    }
+
+    // 줄 번호
+    private val gutterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.RIGHT
+        typeface = Typeface.MONOSPACE
+        color = 0xFF888888.toInt()
+    }
+    private val gutterBgPaint = Paint().apply { color = 0x14888888 }
+    private var gutterW = 0
+    private var showLineNumbers = true
+
     init {
         background = null
         gravity = Gravity.TOP or Gravity.START
-        // 맞춤법 밑줄/추천 단어는 긴 글에서 느려지는 주범이라 끈다
         inputType = InputType.TYPE_CLASS_TEXT or
             InputType.TYPE_TEXT_FLAG_MULTI_LINE or
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -78,34 +98,26 @@ class NotepadEditText(context: Context) : EditText(context) {
         lineHeight = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_SP, 24f, resources.displayMetrics
         ).roundToInt()
-        setPadding(dp(16f), dp(8f), dp(16f), dp(8f))
-        isVerticalScrollBarEnabled = false      // 스크롤바는 화면(Compose) 쪽에서 직접 그린다
+        isVerticalScrollBarEnabled = false
         overScrollMode = View.OVER_SCROLL_NEVER
-        isSaveEnabled = false                   // 큰 글이 상태 저장(Bundle)에 실리지 않게
+        isSaveEnabled = false
         setHorizontallyScrolling(false)
-        // 글자 선택(드래그) 메뉴에 DeepL·Google 번역 추가
+        updateGutterPadding()
         customSelectionActionModeCallback = object : ActionMode.Callback {
             override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                // 시스템 기본 항목(복사/잘라내기 등)은 그대로 두고, 번역만 덧붙인다
-                menu.add(0, ID_DEEPL, 50, "DeepL 번역")
-                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-                menu.add(0, ID_GOOGLE, 51, "Google 번역")
-                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                menu.add(0, ID_DEEPL, 50, "DeepL 번역").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                menu.add(0, ID_GOOGLE, 51, "Google 번역").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 return true
             }
-
             override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
                 if (menu.findItem(ID_DEEPL) == null) {
-                    menu.add(0, ID_DEEPL, 50, "DeepL 번역")
-                        .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                    menu.add(0, ID_DEEPL, 50, "DeepL 번역").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 }
                 if (menu.findItem(ID_GOOGLE) == null) {
-                    menu.add(0, ID_GOOGLE, 51, "Google 번역")
-                        .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                    menu.add(0, ID_GOOGLE, 51, "Google 번역").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 }
                 return true
             }
-
             override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
                 val engine = when (item.itemId) {
                     ID_DEEPL -> TranslateEngine.DEEPL
@@ -118,12 +130,10 @@ class NotepadEditText(context: Context) : EditText(context) {
                     mode.finish()
                     return true
                 }
-                val src = text.subSequence(a, b).toString()
-                onTranslate?.invoke(engine, src, a, b)
+                onTranslate?.invoke(engine, text.subSequence(a, b).toString(), a, b)
                 mode.finish()
                 return true
             }
-
             override fun onDestroyActionMode(mode: ActionMode) {}
         }
     }
@@ -136,7 +146,6 @@ class NotepadEditText(context: Context) : EditText(context) {
     fun dp(v: Float): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics).roundToInt()
 
-    /** 커서/선택 배경 색을 앱 색에 맞춘다 */
     fun applyAccent(color: Int) {
         if (accent == color) return
         accent = color
@@ -148,7 +157,6 @@ class NotepadEditText(context: Context) : EditText(context) {
         highlightColor = (color and 0x00FFFFFF) or 0x59000000
     }
 
-    /** 스크롤할 수 있는 최대 위치 */
     fun maxScrollY(): Int {
         val l = layout ?: return 0
         val viewH = height - totalPaddingTop - totalPaddingBottom
@@ -166,10 +174,6 @@ class NotepadEditText(context: Context) : EditText(context) {
         if (t != scrollY) scrollTo(0, t)
     }
 
-    /**
-     * offset 가 있는 줄이 화면 가장자리 근처이거나 밖이면 스크롤해서 보이게 한다. 이미 편하게 보이면 가만히 둔다.
-     * anchor 가 null 이면 가장 가까운 만큼만, 값이 있으면 그 줄이 화면 높이의 그 비율(0=위, 1=아래)에 오게 한다.
-     */
     fun revealOffset(offset: Int, anchor: Float? = null) {
         val l = layout ?: return
         val o = offset.coerceIn(0, text.length)
@@ -190,44 +194,144 @@ class NotepadEditText(context: Context) : EditText(context) {
         scrollToY(target)
     }
 
-    /** 하드웨어 키보드 단축키 */
+    /**
+     * 1-based 줄 번호로 구간 선택. end 포함.
+     * 예: selectLineRange(10, 25) → 10~25줄
+     */
+    fun selectLineRange(startLine1: Int, endLine1: Int) {
+        val l = layout ?: return
+        if (l.lineCount <= 0) return
+        val a = (startLine1.coerceAtMost(endLine1) - 1).coerceIn(0, l.lineCount - 1)
+        val b = (startLine1.coerceAtLeast(endLine1) - 1).coerceIn(0, l.lineCount - 1)
+        val s = l.getLineStart(a)
+        var e = l.getLineEnd(b)
+        // 줄 끝 개행은 선택에서 빼서 보기 좋게
+        if (e > s && e <= text.length) {
+            val ch = text[e - 1]
+            if (ch == '\n' || ch == '\r') e--
+        }
+        requestFocus()
+        setSelection(s, e.coerceAtLeast(s))
+        revealOffset(s, 0.2f)
+    }
+
+    fun lineCountSafe(): Int = layout?.lineCount ?: text.toString().count { it == '\n' } + 1
+
+    private fun updateGutterPadding() {
+        gutterPaint.textSize = textSize * 0.85f
+        val digits = when {
+            !showLineNumbers -> 0
+            else -> lineCountSafe().toString().length.coerceAtLeast(2)
+        }
+        gutterW = if (digits == 0) 0 else {
+            val w = gutterPaint.measureText("9".repeat(digits))
+            (w + dp(12f)).roundToInt()
+        }
+        val right = dp(16f)
+        val top = dp(8f)
+        val bottom = dp(8f)
+        val left = if (showLineNumbers) gutterW + dp(6f) else dp(16f)
+        setPadding(left, top, right, bottom)
+    }
+
+    override fun onTextChanged(text: CharSequence?, start: Int, lengthBefore: Int, lengthAfter: Int) {
+        super.onTextChanged(text, start, lengthBefore, lengthAfter)
+        if (showLineNumbers) updateGutterPadding()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (showLineNumbers && gutterW > 0) {
+            val l = layout
+            if (l != null && l.lineCount > 0) {
+                val scrollY = scrollY
+                val topVis = scrollY
+                val botVis = scrollY + height
+                val first = l.getLineForVertical(topVis)
+                val last = l.getLineForVertical(botVis).coerceAtMost(l.lineCount - 1)
+                // 거터 배경
+                canvas.drawRect(
+                    scrollX.toFloat(),
+                    topVis.toFloat(),
+                    (scrollX + gutterW).toFloat(),
+                    botVis.toFloat(),
+                    gutterBgPaint
+                )
+                val x = (scrollX + gutterW - dp(6f)).toFloat()
+                val baselineShift = 0
+                for (i in first..last) {
+                    val baseline = l.getLineBaseline(i) + baselineShift
+                    val num = (i + 1).toString()
+                    canvas.drawText(num, x, baseline.toFloat(), gutterPaint)
+                }
+            }
+        }
+        super.onDraw(canvas)
+    }
+
     override fun onKeyShortcut(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_Z && event.hasModifiers(KeyEvent.META_CTRL_ON)) {
-            onUndo?.invoke()
-            return true
+            onUndo?.invoke(); return true
         }
         if ((keyCode == KeyEvent.KEYCODE_Z &&
                 event.hasModifiers(KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON)) ||
             (keyCode == KeyEvent.KEYCODE_Y && event.hasModifiers(KeyEvent.META_CTRL_ON))
         ) {
-            onRedo?.invoke()
-            return true
+            onRedo?.invoke(); return true
         }
         return super.onKeyShortcut(keyCode, event)
     }
 
-    /** 길게 눌러 나오는 메뉴/키보드의 실행 취소·다시 실행도 앱의 기록으로 보낸다 */
     override fun onTextContextMenuItem(id: Int): Boolean = when (id) {
         android.R.id.undo -> { onUndo?.invoke(); true }
         android.R.id.redo -> { onRedo?.invoke(); true }
         else -> super.onTextContextMenuItem(id)
     }
 
+    private fun stopEdgeScroll() {
+        edgeDir = 0
+        removeCallbacks(edgeScroll)
+    }
+
+    private fun startEdgeScroll(dir: Int) {
+        if (edgeDir == dir) return
+        edgeDir = dir
+        removeCallbacks(edgeScroll)
+        postOnAnimation(edgeScroll)
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) stopFling()
         flingDetector.onTouchEvent(event)
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                // 선택 중이거나 길게 누른 뒤 드래그할 때 가장자리면 화면을 따라가게
+                val selecting = selectionStart != selectionEnd || isInTouchMode
+                if (selecting && height > 0) {
+                    val edge = dp(56f).toFloat()
+                    val y = event.y
+                    when {
+                        y < edge -> startEdgeScroll(-1)
+                        y > height - edge -> startEdgeScroll(1)
+                        else -> stopEdgeScroll()
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> stopEdgeScroll()
+        }
         return super.onTouchEvent(event)
     }
 
     override fun onScrollChanged(horiz: Int, vert: Int, oldHoriz: Int, oldVert: Int) {
         super.onScrollChanged(horiz, vert, oldHoriz, oldVert)
         onMetrics?.invoke()
+        // 스크롤 중에도 줄 번호 다시 그리기
+        if (showLineNumbers) invalidate()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         onMetrics?.invoke()
-        // 키보드가 올라와 화면이 줄었을 때 커서가 가려지면, 커서가 보이는 곳까지만 살짝 옮긴다
         if (h != oldh && oldh > 0 && hasFocus()) post { revealOffset(selectionEnd) }
     }
 
@@ -237,7 +341,6 @@ class NotepadEditText(context: Context) : EditText(context) {
     }
 }
 
-/** 검색 결과 배경색. 클립보드에 복사될 때 딸려 가지 않도록 ParcelableSpan 이 아닌 직접 만든 span 을 쓴다. */
 class MatchSpan(private val color: Int) : CharacterStyle(), UpdateAppearance {
     override fun updateDrawState(tp: TextPaint) {
         tp.bgColor = color

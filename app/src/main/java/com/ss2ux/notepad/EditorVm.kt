@@ -16,15 +16,45 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.charset.Charset
+import java.util.UUID
 import java.util.zip.CRC32
 
 enum class SaveResult { OK, DENIED, FAILED }
 
+/** 탭 하나(파일 하나)의 상태 */
+class EditorTab(val id: String = UUID.randomUUID().toString()) {
+    var uri: Uri? = null
+    var name: String = EditorVm.UNTITLED
+    var dirty: Boolean = false
+    var externalChange: Boolean = false
+    var docText: String = ""
+    var docSelStart: Int = 0
+    var docSelEnd: Int = 0
+    var docScrollY: Int = 0
+    var docVersion: Int = 0
+    val history = EditHistory()
+    var editSeq: Int = 0
+    var diskSig: Long = 0L
+    var charset: Charset = Charsets.UTF_8
+    var bom: Boolean = false
+    var eol: Eol = Eol.LF
+}
+
 /**
- * 편집 중인 글자는 화면의 EditText 가 직접 들고 있다(글이 길어도 빠르게 고치기 위해).
- * 여기에는 "파일에서 막 읽어 온 글"(docText)과 파일 정보만 두고, 화면이 새로 만들어질 때 되돌려 주는 데 쓴다.
+ * 여러 탭을 들고, 활성 탭의 필드를 화면이 쓰던 이름(uri, name, dirty…)으로 노출한다.
+ * 찾기/바꾸기 문구는 화면에 두어 탭을 바꿔도 유지된다.
  */
 class EditorVm(app: Application) : AndroidViewModel(app) {
+
+    private val tabList = mutableListOf(EditorTab())
+    /** 탭 목록이 바뀌면 화면이 다시 그리도록 버전 */
+    var tabsEpoch by mutableIntStateOf(0)
+        private set
+    var activeIdx by mutableIntStateOf(0)
+        private set
+
+    val tabs: List<EditorTab> get() = tabList
+    private fun cur() = tabList[activeIdx.coerceIn(0, tabList.lastIndex)]
 
     var uri by mutableStateOf<Uri?>(null)
         private set
@@ -34,13 +64,9 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
         private set
     var busy by mutableStateOf(false)
         private set
-    /** 우리가 마지막으로 읽거나 쓴 뒤 다른 앱이 파일을 바꿨다 */
     var externalChange by mutableStateOf(false)
         private set
-    /** 한 번 보여 주고 지우는 안내 문구(토스트) */
     var message by mutableStateOf<String?>(null)
-
-    /** 화면이 EditText 에 채워 넣을 글. 파일을 열 때와 화면이 사라질 때(stash) 갱신된다. */
     var docText: String = ""
         private set
     var docSelStart = 0
@@ -49,57 +75,105 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
         private set
     var docScrollY = 0
         private set
-    /** 새 파일을 읽을 때마다 올라간다. 화면은 이 값이 바뀌면 docText 를 다시 채운다. */
     var docVersion by mutableIntStateOf(0)
         private set
 
-    /** 뒤로/앞으로 기록. 화면이 다시 만들어져도 유지되고, 파일을 새로 읽으면 비워진다. */
-    val history = EditHistory()
+    val history: EditHistory get() = cur().history
 
-    private var editSeq = 0
-    private var diskSig = 0L      // 마지막으로 읽거나 쓴 파일 내용의 지문(CRC32 + 크기)
     private var saving = false
-    private var charset: Charset = Charsets.UTF_8
-    private var bom = false
-    private var eol = Eol.LF
-
     private val resolver get() = getApplication<Application>().contentResolver
 
-    /**
-     * SAF URI에 대해 읽기+쓰기 영구 권한을 가져온다.
-     * 외부 앱에서 넘어온 URI 등 권한이 없는 경우는 조용히 무시한다.
-     */
+    private fun publishFrom(t: EditorTab) {
+        uri = t.uri
+        name = t.name
+        dirty = t.dirty
+        externalChange = t.externalChange
+        docText = t.docText
+        docSelStart = t.docSelStart
+        docSelEnd = t.docSelEnd
+        docScrollY = t.docScrollY
+        docVersion = t.docVersion
+    }
+
     private fun takePersistable(u: Uri) {
         try {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             resolver.takePersistableUriPermission(u, flags)
-        } catch (_: SecurityException) {
-            // 권한을 줄 수 없는 URI (다른 앱에서 VIEW/EDIT으로 넘어온 경우 등)
-        } catch (_: Exception) {
-            // 일부 프로바이더는 지원하지 않음
+        } catch (_: Exception) { }
+    }
+
+    fun markEdited() {
+        val t = cur()
+        t.editSeq++
+        if (!t.dirty) {
+            t.dirty = true
+            dirty = true
         }
     }
 
-    /** 사용자가 글을 고쳤을 때 화면이 부른다 */
-    fun markEdited() {
-        editSeq++
-        if (!dirty) dirty = true
-    }
-
-    /** 화면이 사라지기 직전, 지금 글과 위치를 맡겨 둔다 */
     fun stash(text: String, selStart: Int, selEnd: Int, scrollY: Int) {
+        val t = cur()
+        t.docText = text
+        t.docSelStart = selStart
+        t.docSelEnd = selEnd
+        t.docScrollY = scrollY
         docText = text
         docSelStart = selStart
         docSelEnd = selEnd
         docScrollY = scrollY
     }
 
-    fun openFromIntent(u: Uri) {
-        viewModelScope.launch { open(u) }
+    /** 다른 탭으로 전환. 호출 전에 화면이 stash 해 두는 것이 좋다 */
+    fun selectTab(index: Int) {
+        if (index !in tabList.indices || index == activeIdx) return
+        activeIdx = index
+        val t = cur()
+        // 탭 전환 시 반드시 EditText 가 다시 채워지도록 버전을 올린다
+        t.docVersion++
+        publishFrom(t)
+        docVersion = t.docVersion
+        tabsEpoch++
     }
 
-    /** 파일 전체를 읽는다(8MB 상한) */
+    fun closeTab(index: Int) {
+        if (tabList.size <= 1) {
+            // 마지막 탭은 비우기
+            val t = tabList[0]
+            t.uri = null
+            t.name = UNTITLED
+            t.dirty = false
+            t.externalChange = false
+            t.docText = ""
+            t.docSelStart = 0
+            t.docSelEnd = 0
+            t.docScrollY = 0
+            t.history.clear()
+            t.editSeq++
+            t.docVersion++
+            activeIdx = 0
+            publishFrom(t)
+            docVersion = t.docVersion
+            tabsEpoch++
+            return
+        }
+        if (index !in tabList.indices) return
+        tabList.removeAt(index)
+        if (activeIdx > index) activeIdx--
+        else if (activeIdx >= tabList.size) activeIdx = tabList.lastIndex
+        else if (activeIdx == index) {
+            // 닫은 탭이 활성 → 같은 자리(또는 마지막) 탭으로
+            activeIdx = activeIdx.coerceAtMost(tabList.lastIndex)
+        }
+        publishFrom(cur())
+        docVersion = cur().docVersion
+        tabsEpoch++
+    }
+
+    fun openFromIntent(u: Uri) {
+        viewModelScope.launch { open(u, newTab = true) }
+    }
+
     private fun readCapped(u: Uri): ByteArray {
         val stream = resolver.openInputStream(u) ?: throw IOException("파일을 열 수 없어요")
         return stream.use { s ->
@@ -123,30 +197,65 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
         return c.value xor (bytes.size.toLong() shl 32)
     }
 
-    /** selStart/selEnd/scrollY: 다시 불러올 때 보던 위치를 유지하기 위한 값(새로 열 때는 0) */
-    suspend fun open(u: Uri, selStart: Int = 0, selEnd: Int = 0, scrollY: Int = 0) {
+    /**
+     * 파일 열기.
+     * newTab=true 이면 새 탭(이미 같은 URI 탭이 있으면 그쪽으로 이동).
+     * false 이면 현재 탭을 덮어씀.
+     */
+    suspend fun open(
+        u: Uri,
+        selStart: Int = 0,
+        selEnd: Int = 0,
+        scrollY: Int = 0,
+        newTab: Boolean = true
+    ) {
         busy = true
         try {
+            // 같은 파일이 이미 탭에 있으면 그 탭으로
+            val existing = tabList.indexOfFirst { it.uri == u }
+            if (existing >= 0) {
+                activeIdx = existing
+                publishFrom(cur())
+                docVersion = cur().docVersion
+                tabsEpoch++
+                return
+            }
+
             val (d, newSig) = withContext(Dispatchers.IO) {
                 val bytes = readCapped(u)
                 TextCodec.decode(bytes) to sig(bytes)
             }
-            charset = d.charset
-            bom = d.bom
-            eol = d.eol
-            docText = d.text
-            docSelStart = selStart
-            docSelEnd = selEnd
-            docScrollY = scrollY
-            history.clear()
-            editSeq++
-            dirty = false
-            diskSig = newSig
-            externalChange = false
-            uri = u
-            name = queryName(u) ?: UNTITLED
-            takePersistable(u)   // 이후 바로 저장이 가능하도록 영구 쓰기 권한 확보
-            docVersion++
+
+            val t = if (newTab) {
+                // 현재가 빈 제목없음이고 안 고쳤으면 그 탭 재사용
+                val empty = cur().uri == null && !cur().dirty && cur().docText.isEmpty()
+                if (empty) cur() else {
+                    val nt = EditorTab()
+                    tabList.add(nt)
+                    activeIdx = tabList.lastIndex
+                    nt
+                }
+            } else cur()
+
+            t.charset = d.charset
+            t.bom = d.bom
+            t.eol = d.eol
+            t.docText = d.text
+            t.docSelStart = selStart
+            t.docSelEnd = selEnd
+            t.docScrollY = scrollY
+            t.history.clear()
+            t.editSeq++
+            t.dirty = false
+            t.diskSig = newSig
+            t.externalChange = false
+            t.uri = u
+            t.name = queryName(u) ?: UNTITLED
+            takePersistable(u)
+            t.docVersion++
+            publishFrom(t)
+            docVersion = t.docVersion
+            tabsEpoch++
         } catch (e: Exception) {
             message = "열지 못했어요: ${e.message ?: e.javaClass.simpleName}"
         } finally {
@@ -154,33 +263,28 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * 파일이 마지막으로 읽거나 쓴 뒤 다른 앱에서 바뀌었는지 확인한다.
-     * 새로 바뀐 것을 알아챘으면 true. (파일 제공 앱마다 수정 시각이 믿을 만하지 않아서 내용 지문으로 비교한다)
-     */
     suspend fun checkExternalChange(): Boolean {
-        val u = uri ?: return false
-        if (busy || saving || externalChange) return false
+        val t = cur()
+        val u = t.uri ?: return false
+        if (busy || saving || t.externalChange) return false
         val now = try {
             withContext(Dispatchers.IO) { sig(readCapped(u)) }
         } catch (e: Exception) {
-            return false   // 못 읽는 경우(권한/삭제 등)는 조용히 넘어간다
+            return false
         }
-        if (saving || now == diskSig) return false
+        if (saving || now == t.diskSig) return false
+        t.externalChange = true
         externalChange = true
         return true
     }
 
-    /**
-     * target 에 text 를 쓴다. makeCurrent 가 true 면(다른 이름으로 저장) 이후 이 파일이 현재 파일이 된다.
-     * text 는 호출한 쪽이 EditText 에서 방금 꺼낸 글이어야 한다.
-     */
     suspend fun saveTo(target: Uri, makeCurrent: Boolean, text: String): SaveResult {
-        val seq = editSeq   // 저장하는 동안 더 고친 내용이 있으면 저장 후에도 "수정됨"으로 남긴다
+        val t = cur()
+        val seq = t.editSeq
         saving = true
-        val cs = charset
-        val useBom = bom
-        val e = eol
+        val cs = t.charset
+        val useBom = t.bom
+        val e = t.eol
         val enc: Encoded
         val newSig: Long
         try {
@@ -205,18 +309,25 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
             return SaveResult.FAILED
         }
         saving = false
-        diskSig = newSig
+        t.diskSig = newSig
+        t.externalChange = false
         externalChange = false
         val wasUtf8 = cs == Charsets.UTF_8
-        charset = enc.charset
-        bom = enc.bom
+        t.charset = enc.charset
+        t.bom = enc.bom
         if (makeCurrent) {
-            uri = target
-            name = queryName(target) ?: name
-            takePersistable(target)   // 다른 이름으로 저장한 파일도 이후 바로 저장 가능하게
+            t.uri = target
+            t.name = queryName(target) ?: t.name
+            uri = t.uri
+            name = t.name
+            takePersistable(target)
         }
-        if (seq == editSeq) dirty = false
+        if (seq == t.editSeq) {
+            t.dirty = false
+            dirty = false
+        }
         message = if (enc.fellBack && !wasUtf8) "저장했어요 (글자가 맞지 않아 UTF-8로 저장)" else "저장했어요"
+        tabsEpoch++
         return SaveResult.OK
     }
 
@@ -228,9 +339,7 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
                     val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     if (idx >= 0 && c.moveToFirst()) result = c.getString(idx)
                 }
-            } catch (e: Exception) {
-                // 이름을 못 얻어도 편집에는 지장 없다
-            }
+            } catch (_: Exception) { }
         }
         return result ?: u.lastPathSegment?.substringAfterLast('/')
     }
