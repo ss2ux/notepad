@@ -53,6 +53,7 @@ import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.SaveAs
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -1015,7 +1016,7 @@ private fun BottomBar(
             BarButton(Icons.Outlined.Refresh, "파일에서 다시 불러오기", enabled = canReload, accent = reloadAccent, onClick = onReload)
             BarButton(Icons.Outlined.Search, "검색", accent = searchOpen, onClick = onSearch)
             BarButton(Icons.Outlined.SelectAll, "전체 선택", onClick = onSelectAll)
-            BarButton(Icons.Outlined.FormatListNumbered, "줄 선택", onClick = onLineSelect)
+            BarButton(Icons.Outlined.List, "줄 선택", onClick = onLineSelect)
             BarButton(Icons.Outlined.Save, "저장", onClick = onSave)
             BarButton(Icons.Outlined.SaveAs, "다른 이름으로 저장", onClick = onSaveAs)
         }
@@ -1250,7 +1251,7 @@ private fun TabStrip(
                     fontSize = 13.sp,
                     color = if (active) MaterialTheme.colorScheme.onPrimaryContainer
                     else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.widthIn(max = 140.dp)
+                    modifier = Modifier.width(140.dp)
                 )
                 IconButton(
                     onClick = { onClose(i) },
