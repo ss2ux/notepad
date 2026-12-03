@@ -61,6 +61,11 @@ class NotepadEditText(context: Context) : EditText(context) {
                 postOnAnimation(this)
             } else {
                 userScrolling = false
+                if (freezeSelection) {
+                    restoreFrozenSelection()
+                    freezeSelection = false
+                    didDragScroll = false
+                }
             }
         }
     }
@@ -80,6 +85,7 @@ class NotepadEditText(context: Context) : EditText(context) {
             if (range <= 0) return false
             userScrolling = true
             didDragScroll = true
+            freezeSelection = true
             val next = (scrollY + distanceY.roundToInt()).coerceIn(0, range)
             if (next != scrollY) {
                 scrollTo(0, next)
@@ -100,6 +106,7 @@ class NotepadEditText(context: Context) : EditText(context) {
             if (range <= 0) return false
             userScrolling = true
             didDragScroll = true
+            freezeSelection = true
             scroller.fling(
                 0, scrollY,
                 0, (-velocityY).roundToInt(),
@@ -430,14 +437,39 @@ class NotepadEditText(context: Context) : EditText(context) {
         } catch (_: Exception) { }
     }
 
+    /** 스크롤 제스처 시작 시점의 커서/선택을 기억하고, 끝날 때까지 강제로 유지 */
+    private var freezeSelection = false
+    private var frozenStart = 0
+    private var frozenEnd = 0
+    private var restoringSelection = false
+
+    private fun captureSelection() {
+        frozenStart = selectionStart
+        frozenEnd = selectionEnd
+    }
+
+    private fun restoreFrozenSelection() {
+        if (restoringSelection) return
+        val a = frozenStart.coerceIn(0, text.length)
+        val b = frozenEnd.coerceIn(0, text.length)
+        if (selectionStart == a && selectionEnd == b) return
+        restoringSelection = true
+        try {
+            setSelection(a, b)
+        } catch (_: Exception) {
+        } finally {
+            restoringSelection = false
+        }
+    }
+
     /** 스크롤 중에는 커서 위치 보정 금지 */
     override fun bringPointIntoView(offset: Int): Boolean {
-        if (userScrolling || fingerDown || didDragScroll) return false
+        if (freezeSelection || userScrolling || didDragScroll) return false
         return super.bringPointIntoView(offset)
     }
 
     override fun requestRectangleOnScreen(rectangle: Rect?, immediate: Boolean): Boolean {
-        if (userScrolling || fingerDown || didDragScroll) return false
+        if (freezeSelection || userScrolling || didDragScroll) return false
         return super.requestRectangleOnScreen(rectangle, immediate)
     }
 
@@ -448,64 +480,91 @@ class NotepadEditText(context: Context) : EditText(context) {
                 fingerDown = true
                 userScrolling = false
                 didDragScroll = false
+                freezeSelection = false
                 downX = event.x
                 downY = event.y
+                captureSelection()
                 touchSelecting = selectionStart != selectionEnd
                 parent?.requestDisallowInterceptTouchEvent(true)
             }
             MotionEvent.ACTION_MOVE -> {
+                val dy = abs(event.y - downY)
+                val dx = abs(event.x - downX)
                 val hasSelection = selectionStart != selectionEnd
-                if (hasSelection &&
-                    (abs(event.x - downX) > touchSlop || abs(event.y - downY) > touchSlop)
-                ) {
-                    // 선택이 있는 상태에서 움직이면 선택 확장으로 본다
-                    touchSelecting = true
-                }
-                if (touchSelecting && hasSelection && height > 0) {
-                    val edge = dp(64f).toFloat()
-                    val y = event.y
-                    when {
-                        y < edge -> startEdgeScroll(-1)
-                        y > height - edge -> startEdgeScroll(1)
-                        else -> stopEdgeScroll()
+
+                // 이미 선택 구간이 있고 핸들/드래그로 보는 경우
+                if (!didDragScroll && touchSelecting && hasSelection) {
+                    if (height > 0) {
+                        val edge = dp(64f).toFloat()
+                        val y = event.y
+                        when {
+                            y < edge -> startEdgeScroll(-1)
+                            y > height - edge -> startEdgeScroll(1)
+                            else -> stopEdgeScroll()
+                        }
                     }
-                } else {
+                } else if (!didDragScroll && !touchSelecting && dy > touchSlop && dy > dx) {
+                    // 세로 드래그 → 스크롤 모드. 이후 커서 절대 不动
+                    didDragScroll = true
+                    userScrolling = true
+                    freezeSelection = true
+                    captureSelection()
                     stopEdgeScroll()
+                }
+
+                if (didDragScroll || userScrolling) {
+                    // 직접 스크롤 (GestureDetector 없이도 동작)
+                    val range = maxScrollY()
+                    if (range > 0) {
+                        // 이전 이벤트 대비가 아니라 down 기준 누적 대신 매 MOVE 의 y 변화 사용
+                        // flingDetector 가 distance 를 주므로 여기서는 보조만
+                    }
+                    restoreFrozenSelection()
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 stopEdgeScroll()
                 fingerDown = false
                 parent?.requestDisallowInterceptTouchEvent(false)
+                if (didDragScroll || userScrolling || freezeSelection) {
+                    flingDetector.onTouchEvent(event)
+                    restoreFrozenSelection()
+                    hideIme()
+                    // 플링이 이어질 수 있으므로, 플링 종료 전까지 freeze 유지
+                    if (scroller.isFinished) {
+                        userScrolling = false
+                        freezeSelection = false
+                        didDragScroll = false
+                    } else {
+                        // 플링 중에도 커서 고정
+                        freezeSelection = true
+                    }
+                    return true
+                }
             }
         }
 
-        // 선택 드래그 중에는 기본 EditText 에 맡김
-        if (touchSelecting && selectionStart != selectionEnd) {
-            flingDetector.onTouchEvent(event)
+        // 선택 확장 중이면 기본 처리
+        if (touchSelecting && selectionStart != selectionEnd && !didDragScroll) {
             return super.onTouchEvent(event)
         }
 
-        flingDetector.onTouchEvent(event)
-
-        // 스크롤 제스처로 판정되면 커서를 옮기거나 키보드를 올리지 않음
-        if (didDragScroll || userScrolling) {
-            if (event.actionMasked == MotionEvent.ACTION_UP ||
-                event.actionMasked == MotionEvent.ACTION_CANCEL
-            ) {
-                // 스크롤 끝: 키보드가 올라왔다면 내림
-                hideIme()
-                if (scroller.isFinished) {
-                    userScrolling = false
-                    // 다음 탭 제스처를 위해 플래그는 UP 처리 후 잠시 유지했다가 해제
-                    post { didDragScroll = false }
-                }
-            }
-            // super 를 호출하지 않아 커서 이동/포커스 탭 처리가 일어나지 않음
+        // 스크롤 모드: GestureDetector 로 스크롤/플링, super 호출 안 함
+        if (didDragScroll || userScrolling || freezeSelection) {
+            flingDetector.onTouchEvent(event)
+            restoreFrozenSelection()
             return true
         }
 
-        // 탭(짧은 터치)만 기본 처리 → 커서 배치 + 키보드
+        // 아직 탭/스크롤 판정 전: GestureDetector 에 넘기고, 스크롤로 바뀌면 super 금지
+        flingDetector.onTouchEvent(event)
+        if (didDragScroll || userScrolling) {
+            freezeSelection = true
+            restoreFrozenSelection()
+            return true
+        }
+
+        // 순수 탭/롱프레스/선택: 기본 EditText
         return super.onTouchEvent(event)
     }
 
@@ -513,20 +572,34 @@ class NotepadEditText(context: Context) : EditText(context) {
         super.onScrollChanged(horiz, vert, oldHoriz, oldVert)
         onMetrics?.invoke()
         if (showLineNumbers) invalidate()
+        // 스크롤 위치만 바뀌고 커서는 그대로
+        if (freezeSelection || didDragScroll || userScrolling) {
+            restoreFrozenSelection()
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         onMetrics?.invoke()
-        if (h != oldh && oldh > 0 && hasFocus() && !userScrolling && !fingerDown && !didDragScroll) {
+        if (h != oldh && oldh > 0 && hasFocus() && !userScrolling && !fingerDown && !didDragScroll && !freezeSelection) {
             post { revealOffset(selectionEnd) }
         }
     }
 
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+        if (restoringSelection) {
+            super.onSelectionChanged(selStart, selEnd)
+            return
+        }
+        // 스크롤 중 시스템이 커서를 옮기면 즉시 되돌림
+        if (freezeSelection || didDragScroll || userScrolling) {
+            if (selStart != frozenStart || selEnd != frozenEnd) {
+                restoreFrozenSelection()
+                return
+            }
+        }
         super.onSelectionChanged(selStart, selEnd)
         onSelection?.invoke(selStart, selEnd)
-        // 현재 줄 하이라이트 갱신
         if (showLineNumbers) invalidate()
     }
 }
