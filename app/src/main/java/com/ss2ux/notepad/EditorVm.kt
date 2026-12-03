@@ -92,7 +92,12 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
         docSelStart = t.docSelStart
         docSelEnd = t.docSelEnd
         docScrollY = t.docScrollY
-        docVersion = t.docVersion
+    }
+
+    /** EditText 본문을 다시 채워야 할 때마다 전역으로 증가 (탭별 버전 충돌 방지) */
+    private fun bumpDocVersion(t: EditorTab) {
+        t.docVersion++
+        docVersion++
     }
 
     private fun takePersistable(u: Uri) {
@@ -129,10 +134,8 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
         if (index !in tabList.indices || index == activeIdx) return
         activeIdx = index
         val t = cur()
-        // 탭 전환 시 반드시 EditText 가 다시 채워지도록 버전을 올린다
-        t.docVersion++
         publishFrom(t)
-        docVersion = t.docVersion
+        bumpDocVersion(t)
         tabsEpoch++
     }
 
@@ -150,10 +153,9 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
             t.docScrollY = 0
             t.history.clear()
             t.editSeq++
-            t.docVersion++
             activeIdx = 0
             publishFrom(t)
-            docVersion = t.docVersion
+            bumpDocVersion(t)
             tabsEpoch++
             return
         }
@@ -166,7 +168,7 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
             activeIdx = activeIdx.coerceAtMost(tabList.lastIndex)
         }
         publishFrom(cur())
-        docVersion = cur().docVersion
+        bumpDocVersion(cur())
         tabsEpoch++
     }
 
@@ -175,9 +177,8 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
         val nt = EditorTab()
         tabList.add(nt)
         activeIdx = tabList.lastIndex
-        nt.docVersion++
         publishFrom(nt)
-        docVersion = nt.docVersion
+        bumpDocVersion(nt)
         tabsEpoch++
     }
 
@@ -187,9 +188,8 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
         if (target !in tabList.indices) return
         activeIdx = target
         val t = cur()
-        t.docVersion++
         publishFrom(t)
-        docVersion = t.docVersion
+        bumpDocVersion(t)
         tabsEpoch++
     }
 
@@ -240,7 +240,7 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
             if (existing >= 0 && !forceReload) {
                 activeIdx = existing
                 publishFrom(cur())
-                docVersion = cur().docVersion
+                bumpDocVersion(cur())
                 tabsEpoch++
                 return
             }
@@ -279,9 +279,8 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
             t.uri = u
             t.name = queryName(u) ?: UNTITLED
             takePersistable(u)
-            t.docVersion++
             publishFrom(t)
-            docVersion = t.docVersion
+            bumpDocVersion(t)
             tabsEpoch++
         } catch (e: Exception) {
             message = "열지 못했어요: ${e.message ?: e.javaClass.simpleName}"
