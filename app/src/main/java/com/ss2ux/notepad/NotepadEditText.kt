@@ -527,14 +527,25 @@ class NotepadEditText(context: Context) : EditText(context) {
         }
     }
 
+    /**
+     * 탭 전환 등으로 글을 새로 채우는 동안 true.
+     * 안드로이드는 글을 채운 직후 "커서가 보이게" 화면을 자동으로 옮기는데,
+     * 그러면 저장해 둔 스크롤 위치가 덮어써지므로 복원이 끝날 때까지 막는다.
+     */
+    private var scrollHeld = false
+
+    fun holdScrollPosition(on: Boolean) {
+        scrollHeld = on
+    }
+
     /** 스크롤 중에는 커서 위치 보정 금지 */
     override fun bringPointIntoView(offset: Int): Boolean {
-        if (freezeSelection || userScrolling || didDragScroll) return false
+        if (scrollHeld || freezeSelection || userScrolling || didDragScroll) return false
         return super.bringPointIntoView(offset)
     }
 
     override fun requestRectangleOnScreen(rectangle: Rect?, immediate: Boolean): Boolean {
-        if (freezeSelection || userScrolling || didDragScroll) return false
+        if (scrollHeld || freezeSelection || userScrolling || didDragScroll) return false
         return super.requestRectangleOnScreen(rectangle, immediate)
     }
 
@@ -550,6 +561,7 @@ class NotepadEditText(context: Context) : EditText(context) {
                 downY = event.y
                 pendingScrollDy = 0f
                 superCancelled = false
+                scrollHeld = false
                 captureSelection()
                 // 선택이 있어도 세로 스크롤 의도가 우선되도록,
                 // 선택 확장 모드는 "확정된 선택 드래그"에서만 유지한다.

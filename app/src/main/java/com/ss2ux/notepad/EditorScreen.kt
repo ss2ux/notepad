@@ -528,6 +528,8 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
     // 파일을 새로 읽었거나 화면이 새로 만들어졌을 때 EditText 에 글을 채운다
     LaunchedEffect(vm.docVersion) {
         refs.loading = true
+        // 글을 채우고 커서를 복원하는 동안, 안드로이드가 커서 쪽으로 화면을 끌고 가지 못하게 막는다
+        edit.holdScrollPosition(true)
         edit.setText(vm.docText)
         refs.loading = false
         val len = edit.text.length
@@ -536,6 +538,8 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
         edit.doOnLayout {
             edit.scrollToY(y)
             edit.readMetrics(metrics)
+            // 이번 화면 그리기가 끝난 뒤에 막았던 것을 푼다
+            edit.post { edit.post { edit.holdScrollPosition(false) } }
         }
     }
 
