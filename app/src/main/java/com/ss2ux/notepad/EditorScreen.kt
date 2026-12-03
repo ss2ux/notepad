@@ -870,6 +870,7 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
 
     ModalNavigationDrawer(
         drawerState = drawerState,
+        gesturesEnabled = false,
         drawerContent = {
             ModalDrawerSheet(modifier = Modifier.width(280.dp)) {
                 Text(
@@ -1000,6 +1001,13 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
                                     }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("부분 선택 (줄 번호)") },
+                                    onClick = {
+                                        editMenuOpen = false
+                                        lineSelectOpen = true
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("붙여넣기") },
                                     onClick = { editMenuOpen = false; pasteFromClipboard() }
                                 )
@@ -1120,7 +1128,19 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
                         .onSizeChanged { trackPx = it.height.toFloat() }
                 ) {
                     AndroidView(
-                        factory = { edit },
+                        factory = {
+                            // Compose 가 주는 크기에 맞춰 내부 스크롤 되도록 MATCH_PARENT 고정
+                            if (edit.layoutParams == null ||
+                                edit.layoutParams.width != android.view.ViewGroup.LayoutParams.MATCH_PARENT ||
+                                edit.layoutParams.height != android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                            ) {
+                                edit.layoutParams = android.view.ViewGroup.LayoutParams(
+                                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                    android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            }
+                            edit
+                        },
                         update = { v ->
                             v.isEnabled = !vm.busy
                             v.setTextColor(textColor)
