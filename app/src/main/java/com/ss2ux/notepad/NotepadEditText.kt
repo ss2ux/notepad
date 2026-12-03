@@ -48,6 +48,8 @@ class NotepadEditText(context: Context) : EditText(context) {
     private var accent = 0xFF6750A4.toInt()
     private val scroller = OverScroller(context)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    // 스크롤 vs 선택 드래그 판정을 조금 더 관대하게 (실수 선택 드래그 감소)
+    private val scrollSlop = (touchSlop * 1.6f).toInt().coerceAtLeast(touchSlop + 4)
 
     private val flingStep = object : Runnable {
         override fun run() {
@@ -79,13 +81,18 @@ class NotepadEditText(context: Context) : EditText(context) {
             distanceX: Float,
             distanceY: Float
         ): Boolean {
-            // 선택 범위를 드래그 중이면 스크롤 제스처로 가로채지 않음
-            if (touchSelecting && selectionStart != selectionEnd) return false
+            // 세로 스크롤 의도가 분명하면 선택 드래그보다 우선
+            // (기존: 선택이 있으면 무조건 스크롤 제스처를 무시해서 오작동이 잦았음)
+            val primarilyVertical = abs(distanceY) > abs(distanceX) * 1.1f
+            if (touchSelecting && selectionStart != selectionEnd && !primarilyVertical && !didDragScroll) {
+                return false
+            }
             val range = maxScrollY()
             if (range <= 0) return false
             userScrolling = true
             didDragScroll = true
             freezeSelection = true
+            touchSelecting = false
             val next = (scrollY + distanceY.roundToInt()).coerceIn(0, range)
             if (next != scrollY) {
                 scrollTo(0, next)
@@ -101,12 +108,16 @@ class NotepadEditText(context: Context) : EditText(context) {
             velocityX: Float,
             velocityY: Float
         ): Boolean {
-            if (touchSelecting && selectionStart != selectionEnd) return false
+            val primarilyVertical = abs(velocityY) > abs(velocityX) * 1.1f
+            if (touchSelecting && selectionStart != selectionEnd && !primarilyVertical && !didDragScroll) {
+                return false
+            }
             val range = maxScrollY()
             if (range <= 0) return false
             userScrolling = true
             didDragScroll = true
             freezeSelection = true
+            touchSelecting = false
             scroller.fling(
                 0, scrollY,
                 0, (-velocityY).roundToInt(),
@@ -484,6 +495,8 @@ class NotepadEditText(context: Context) : EditText(context) {
                 downX = event.x
                 downY = event.y
                 captureSelection()
+                // 선택이 있어도 세로 스크롤 의도가 우선되도록,
+                // 선택 확장 모드는 "확정된 선택 드래그"에서만 유지한다.
                 touchSelecting = selectionStart != selectionEnd
                 parent?.requestDisallowInterceptTouchEvent(true)
             }
@@ -492,7 +505,19 @@ class NotepadEditText(context: Context) : EditText(context) {
                 val dx = abs(event.x - downX)
                 val hasSelection = selectionStart != selectionEnd
 
-                // 이미 선택 구간이 있고 핸들/드래그로 보는 경우
+                // 핵심: 세로 움직임이 뚜렷하면 무조건 스크롤 모드로 전환
+                // (기존 선택이 있어도 선택 드래그로 오인하지 않음)
+                if (!didDragScroll && dy > scrollSlop && dy > dx * 1.15f) {
+                    didDragScroll = true
+                    userScrolling = true
+                    freezeSelection = true
+                    touchSelecting = false // 선택 확장 모드 해제
+                    captureSelection()
+                    stopEdgeScroll()
+                    restoreFrozenSelection()
+                }
+
+                // 선택 확장(가장자리 자동 스크롤)은 스크롤 모드가 아닐 때만
                 if (!didDragScroll && touchSelecting && hasSelection) {
                     if (height > 0) {
                         val edge = dp(64f).toFloat()
@@ -503,22 +528,9 @@ class NotepadEditText(context: Context) : EditText(context) {
                             else -> stopEdgeScroll()
                         }
                     }
-                } else if (!didDragScroll && !touchSelecting && dy > touchSlop && dy > dx) {
-                    // 세로 드래그 → 스크롤 모드. 이후 커서 절대 不动
-                    didDragScroll = true
-                    userScrolling = true
-                    freezeSelection = true
-                    captureSelection()
-                    stopEdgeScroll()
                 }
 
                 if (didDragScroll || userScrolling) {
-                    // 직접 스크롤 (GestureDetector 없이도 동작)
-                    val range = maxScrollY()
-                    if (range > 0) {
-                        // 이전 이벤트 대비가 아니라 down 기준 누적 대신 매 MOVE 의 y 변화 사용
-                        // flingDetector 가 distance 를 주므로 여기서는 보조만
-                    }
                     restoreFrozenSelection()
                 }
             }
@@ -544,11 +556,6 @@ class NotepadEditText(context: Context) : EditText(context) {
             }
         }
 
-        // 선택 확장 중이면 기본 처리
-        if (touchSelecting && selectionStart != selectionEnd && !didDragScroll) {
-            return super.onTouchEvent(event)
-        }
-
         // 스크롤 모드: GestureDetector 로 스크롤/플링, super 호출 안 함
         if (didDragScroll || userScrolling || freezeSelection) {
             flingDetector.onTouchEvent(event)
@@ -556,10 +563,16 @@ class NotepadEditText(context: Context) : EditText(context) {
             return true
         }
 
+        // 선택 확장 중이면 기본 처리 (핸들 드래그 등)
+        if (touchSelecting && selectionStart != selectionEnd && !didDragScroll) {
+            return super.onTouchEvent(event)
+        }
+
         // 아직 탭/스크롤 판정 전: GestureDetector 에 넘기고, 스크롤로 바뀌면 super 금지
         flingDetector.onTouchEvent(event)
         if (didDragScroll || userScrolling) {
             freezeSelection = true
+            touchSelecting = false
             restoreFrozenSelection()
             return true
         }
