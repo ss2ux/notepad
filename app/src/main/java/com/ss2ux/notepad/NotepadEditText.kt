@@ -89,11 +89,25 @@ class NotepadEditText(context: Context) : EditText(context) {
             }
             val range = maxScrollY()
             if (range <= 0) return false
+            // 손가락이 살짝 흔들린 정도(= 그냥 탭)는 스크롤로 보지 않는다.
+            // 흔들린 만큼은 모아 두었다가, 진짜 스크롤이 시작되면 한 번에 반영한다.
+            if (!didDragScroll) {
+                val mdx = e2.x - downX
+                val mdy = e2.y - downY
+                if (mdx * mdx + mdy * mdy <= scrollSlop.toFloat() * scrollSlop) {
+                    pendingScrollDy += distanceY
+                    return false
+                }
+            }
+            val dyTotal = distanceY + pendingScrollDy
+            pendingScrollDy = 0f
+            // 기본 편집기에는 "터치가 취소됐다"고 알려서 눌림/롱프레스 상태가 남지 않게 한다
+            cancelSuperTouch(e2)
             userScrolling = true
             didDragScroll = true
             freezeSelection = true
             touchSelecting = false
-            val next = (scrollY + distanceY.roundToInt()).coerceIn(0, range)
+            val next = (scrollY + dyTotal.roundToInt()).coerceIn(0, range)
             if (next != scrollY) {
                 scrollTo(0, next)
                 onMetrics?.invoke()
@@ -114,6 +128,13 @@ class NotepadEditText(context: Context) : EditText(context) {
             }
             val range = maxScrollY()
             if (range <= 0) return false
+            // 살짝 흔들린 탭은 플링으로 보지 않는다
+            if (!didDragScroll) {
+                val mdx = e2.x - downX
+                val mdy = e2.y - downY
+                if (mdx * mdx + mdy * mdy <= scrollSlop.toFloat() * scrollSlop) return false
+            }
+            cancelSuperTouch(e2)
             userScrolling = true
             didDragScroll = true
             freezeSelection = true
@@ -137,6 +158,35 @@ class NotepadEditText(context: Context) : EditText(context) {
     private var didDragScroll = false
     private var downX = 0f
     private var downY = 0f
+    private var pendingScrollDy = 0f
+
+    // 기본 편집기(EditText)에 이미 "취소"를 알려 줬는지
+    private var superCancelled = false
+
+    /**
+     * 스크롤로 넘어가면 이 뷰는 더 이상 기본 편집기에 터치를 넘기지 않는다.
+     * 그러면 기본 편집기는 "아직 손가락이 눌려 있다"고 착각해서, 잠시 뒤
+     * 예전에 눌렀던 위치에서 길게 누르기/더블탭 창을 띄우거나 다음 탭을 더블탭으로 오인한다.
+     * 그래서 스크롤로 넘어가는 순간 한 번만 ACTION_CANCEL 을 보내 상태를 깨끗이 정리한다.
+     */
+    private fun cancelSuperTouch(src: MotionEvent) {
+        if (superCancelled) return
+        superCancelled = true
+        val c = MotionEvent.obtain(src)
+        c.action = MotionEvent.ACTION_CANCEL
+        try {
+            super.onTouchEvent(c)
+        } catch (_: Exception) {
+        } finally {
+            c.recycle()
+        }
+    }
+
+    /** 스크롤 중에 뒤늦게 롱프레스(선택 메뉴)가 터지는 것을 막는다 */
+    override fun performLongClick(): Boolean {
+        if (didDragScroll || userScrolling || freezeSelection) return false
+        return super.performLongClick()
+    }
 
     private val edgeScroll = object : Runnable {
         override fun run() {
@@ -370,8 +420,12 @@ class NotepadEditText(context: Context) : EditText(context) {
                 val sy = scrollY
                 val topVis = sy
                 val botVis = sy + height
-                val first = l.getLineForVertical(topVis)
-                val last = l.getLineForVertical(botVis).coerceAtMost(l.lineCount - 1)
+                // 본문은 위쪽 여백(extendedPaddingTop)만큼 내려서 그려진다.
+                // 줄 번호도 같은 만큼 내려야 글자와 줄이 맞는다.
+                val off = extendedPaddingTop
+                val first = l.getLineForVertical((topVis - off).coerceAtLeast(0))
+                val last = l.getLineForVertical((botVis - off).coerceAtLeast(0))
+                    .coerceAtMost(l.lineCount - 1)
 
                 // 거터 배경
                 canvas.drawRect(
@@ -386,8 +440,8 @@ class NotepadEditText(context: Context) : EditText(context) {
                 val caret = selectionStart.coerceIn(0, text.length)
                 val curLine = l.getLineForOffset(caret)
                 if (curLine in first..last) {
-                    val lineTop = l.getLineTop(curLine).toFloat()
-                    val lineBot = l.getLineBottom(curLine).toFloat()
+                    val lineTop = (l.getLineTop(curLine) + off).toFloat()
+                    val lineBot = (l.getLineBottom(curLine) + off).toFloat()
                     canvas.drawRect(
                         scrollX.toFloat(),
                         lineTop,
@@ -400,7 +454,7 @@ class NotepadEditText(context: Context) : EditText(context) {
                 val x = (scrollX + gutterW - dp(6f)).toFloat()
                 for (i in first..last) {
                     // 본문과 같은 베이스라인 → 글자와 줄 번호 수평 정렬
-                    val baseline = l.getLineBaseline(i).toFloat()
+                    val baseline = (l.getLineBaseline(i) + off).toFloat()
                     val num = (i + 1).toString()
                     val paint = if (i == curLine) gutterCurrentPaint else gutterPaint
                     canvas.drawText(num, x, baseline, paint)
@@ -494,6 +548,8 @@ class NotepadEditText(context: Context) : EditText(context) {
                 freezeSelection = false
                 downX = event.x
                 downY = event.y
+                pendingScrollDy = 0f
+                superCancelled = false
                 captureSelection()
                 // 선택이 있어도 세로 스크롤 의도가 우선되도록,
                 // 선택 확장 모드는 "확정된 선택 드래그"에서만 유지한다.
@@ -508,6 +564,7 @@ class NotepadEditText(context: Context) : EditText(context) {
                 // 핵심: 세로 움직임이 뚜렷하면 무조건 스크롤 모드로 전환
                 // (기존 선택이 있어도 선택 드래그로 오인하지 않음)
                 if (!didDragScroll && dy > scrollSlop && dy > dx * 1.15f) {
+                    cancelSuperTouch(event)
                     didDragScroll = true
                     userScrolling = true
                     freezeSelection = true
@@ -539,6 +596,7 @@ class NotepadEditText(context: Context) : EditText(context) {
                 fingerDown = false
                 parent?.requestDisallowInterceptTouchEvent(false)
                 if (didDragScroll || userScrolling || freezeSelection) {
+                    cancelSuperTouch(event)
                     flingDetector.onTouchEvent(event)
                     restoreFrozenSelection()
                     hideIme()
