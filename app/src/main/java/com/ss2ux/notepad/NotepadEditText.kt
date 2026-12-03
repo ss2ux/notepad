@@ -7,7 +7,6 @@ import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
-import android.text.method.ScrollingMovementMethod
 import android.text.style.CharacterStyle
 import android.text.style.UpdateAppearance
 import android.text.TextPaint
@@ -20,8 +19,10 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.OverScroller
 import kotlin.math.abs
@@ -32,10 +33,9 @@ enum class TranslateEngine { DEEPL, GOOGLE }
 
 /**
  * 긴 글용 EditText.
- * - 기본 터치 스크롤 + 플링
- * - 선택 드래그가 화면 가장자리로 가면 자동 스크롤
- * - 왼쪽 줄 번호
- * - 사용자가 스크롤하는 동안 커서 보정(bringPointIntoView)으로 튕기지 않게 함
+ * - 스크롤과 탭(커서)을 분리: 스크롤 중에는 커서/키보드가 끼어들지 않음
+ * - 선택 드래그 가장자리 자동 스크롤
+ * - 줄 번호는 본문 글꼴 크기·베이스라인에 맞춤, 현재 줄 하이라이트
  */
 class NotepadEditText(context: Context) : EditText(context) {
 
@@ -45,14 +45,15 @@ class NotepadEditText(context: Context) : EditText(context) {
     var onRedo: (() -> Unit)? = null
     var onTranslate: ((TranslateEngine, String, Int, Int) -> Unit)? = null
 
-    private var accent = 0
+    private var accent = 0xFF6750A4.toInt()
     private val scroller = OverScroller(context)
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+
     private val flingStep = object : Runnable {
         override fun run() {
             if (scroller.computeScrollOffset()) {
                 val y = scroller.currY.coerceIn(0, maxScrollY())
                 if (y != scrollY) {
-                    // scrollTo 대신 직접 스크롤해 커서 보정이 끼어들지 않게
                     scrollTo(0, y)
                     onMetrics?.invoke()
                     if (showLineNumbers) invalidate()
@@ -63,11 +64,9 @@ class NotepadEditText(context: Context) : EditText(context) {
             }
         }
     }
+
     private val flingDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(e: MotionEvent): Boolean {
-            // GestureDetector 가 이후 이벤트를 받도록
-            return true
-        }
+        override fun onDown(e: MotionEvent): Boolean = true
 
         override fun onScroll(
             e1: MotionEvent?,
@@ -75,11 +74,12 @@ class NotepadEditText(context: Context) : EditText(context) {
             distanceX: Float,
             distanceY: Float
         ): Boolean {
-            // 선택 드래그 중이 아닐 때만 직접 스크롤
-            if (selectionStart != selectionEnd && touchSelecting) return false
+            // 선택 범위를 드래그 중이면 스크롤 제스처로 가로채지 않음
+            if (touchSelecting && selectionStart != selectionEnd) return false
             val range = maxScrollY()
             if (range <= 0) return false
             userScrolling = true
+            didDragScroll = true
             val next = (scrollY + distanceY.roundToInt()).coerceIn(0, range)
             if (next != scrollY) {
                 scrollTo(0, next)
@@ -89,11 +89,17 @@ class NotepadEditText(context: Context) : EditText(context) {
             return true
         }
 
-        override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-            if (selectionStart != selectionEnd && touchSelecting) return false
+        override fun onFling(
+            e1: MotionEvent?,
+            e2: MotionEvent,
+            velocityX: Float,
+            velocityY: Float
+        ): Boolean {
+            if (touchSelecting && selectionStart != selectionEnd) return false
             val range = maxScrollY()
             if (range <= 0) return false
             userScrolling = true
+            didDragScroll = true
             scroller.fling(
                 0, scrollY,
                 0, (-velocityY).roundToInt(),
@@ -106,10 +112,14 @@ class NotepadEditText(context: Context) : EditText(context) {
     })
 
     // 선택 드래그 가장자리 자동 스크롤
-    private var edgeDir = 0 // -1 up, +1 down, 0 stop
+    private var edgeDir = 0
     private var touchSelecting = false
     private var userScrolling = false
     private var fingerDown = false
+    private var didDragScroll = false
+    private var downX = 0f
+    private var downY = 0f
+
     private val edgeScroll = object : Runnable {
         override fun run() {
             if (edgeDir == 0) return
@@ -130,13 +140,18 @@ class NotepadEditText(context: Context) : EditText(context) {
         typeface = Typeface.MONOSPACE
         color = 0xFF888888.toInt()
     }
+    private val gutterCurrentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.RIGHT
+        typeface = Typeface.MONOSPACE
+        color = 0xFF444444.toInt()
+    }
     private val gutterBgPaint = Paint().apply { color = 0x14888888 }
+    private val gutterCurrentBgPaint = Paint()
     private var gutterW = 0
     private var showLineNumbers = true
     private var wordWrap = true
 
     init {
-        // Compose AndroidView 안에서 콘텐츠 높이로 늘어나지 않도록 고정
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -148,18 +163,17 @@ class NotepadEditText(context: Context) : EditText(context) {
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-        // lineHeight 프로퍼티 대신 setLineSpacing 사용 (일부 API 호환)
-        setLineSpacing(0f, 1.15f)
-        isVerticalScrollBarEnabled = true
+        // 기본 줄 간격 유지 (레이아웃 베이스라인과 줄 번호 정렬)
+        setLineSpacing(0f, 1f)
+        includeFontPadding = true
+        isVerticalScrollBarEnabled = false
         isHorizontalScrollBarEnabled = false
         overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         isSaveEnabled = false
-        // 내부 스크롤 가능
         isScrollContainer = true
         setHorizontallyScrolling(false)
-        // 기본 movement 는 유지하되, 터치는 우리가 스크롤 처리
-        movementMethod = ScrollingMovementMethod.getInstance()
         updateGutterPadding()
+        syncGutterTextSize()
         customSelectionActionModeCallback = object : ActionMode.Callback {
             override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
                 menu.add(0, ID_DEEPL, 50, "DeepL 번역").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
@@ -212,6 +226,9 @@ class NotepadEditText(context: Context) : EditText(context) {
         }
         setTextCursorDrawable(cursor)
         highlightColor = (color and 0x00FFFFFF) or 0x59000000
+        gutterCurrentBgPaint.color = (color and 0x00FFFFFF) or 0x28000000
+        gutterCurrentPaint.color = color
+        if (showLineNumbers) invalidate()
     }
 
     fun setShowLineNumbers(show: Boolean) {
@@ -252,7 +269,7 @@ class NotepadEditText(context: Context) : EditText(context) {
     }
 
     fun revealOffset(offset: Int, anchor: Float? = null) {
-        if (userScrolling || fingerDown) return
+        if (userScrolling || fingerDown || didDragScroll) return
         val l = layout ?: return
         val o = offset.coerceIn(0, text.length)
         val line = l.getLineForOffset(o)
@@ -272,9 +289,6 @@ class NotepadEditText(context: Context) : EditText(context) {
         scrollToY(target)
     }
 
-    /**
-     * 1-based 줄 번호로 구간 선택. end 포함.
-     */
     fun selectLineRange(startLine1: Int, endLine1: Int) {
         val l = layout ?: return
         if (l.lineCount <= 0) return
@@ -293,8 +307,15 @@ class NotepadEditText(context: Context) : EditText(context) {
 
     fun lineCountSafe(): Int = layout?.lineCount ?: text.toString().count { it == '\n' } + 1
 
+    private fun syncGutterTextSize() {
+        // 본문과 동일한 textSize 로 줄 번호 그려 베이스라인 정렬
+        val size = textSize
+        gutterPaint.textSize = size
+        gutterCurrentPaint.textSize = size
+    }
+
     private fun updateGutterPadding() {
-        gutterPaint.textSize = textSize * 0.85f
+        syncGutterTextSize()
         val digits = when {
             !showLineNumbers -> 0
             else -> lineCountSafe().toString().length.coerceAtLeast(2)
@@ -310,6 +331,14 @@ class NotepadEditText(context: Context) : EditText(context) {
         setPadding(left, top, right, bottom)
     }
 
+    override fun setTextSize(unit: Int, size: Float) {
+        super.setTextSize(unit, size)
+        if (gutterPaint != null) {
+            updateGutterPadding()
+            invalidate()
+        }
+    }
+
     override fun onTextChanged(text: CharSequence?, start: Int, lengthBefore: Int, lengthAfter: Int) {
         super.onTextChanged(text, start, lengthBefore, lengthAfter)
         if (showLineNumbers) updateGutterPadding()
@@ -319,11 +348,14 @@ class NotepadEditText(context: Context) : EditText(context) {
         if (showLineNumbers && gutterW > 0) {
             val l = layout
             if (l != null && l.lineCount > 0) {
+                syncGutterTextSize()
                 val sy = scrollY
                 val topVis = sy
                 val botVis = sy + height
                 val first = l.getLineForVertical(topVis)
                 val last = l.getLineForVertical(botVis).coerceAtMost(l.lineCount - 1)
+
+                // 거터 배경
                 canvas.drawRect(
                     scrollX.toFloat(),
                     topVis.toFloat(),
@@ -331,11 +363,29 @@ class NotepadEditText(context: Context) : EditText(context) {
                     botVis.toFloat(),
                     gutterBgPaint
                 )
+
+                // 현재 커서 줄 하이라이트
+                val caret = selectionStart.coerceIn(0, text.length)
+                val curLine = l.getLineForOffset(caret)
+                if (curLine in first..last) {
+                    val lineTop = l.getLineTop(curLine).toFloat()
+                    val lineBot = l.getLineBottom(curLine).toFloat()
+                    canvas.drawRect(
+                        scrollX.toFloat(),
+                        lineTop,
+                        (scrollX + gutterW).toFloat(),
+                        lineBot,
+                        gutterCurrentBgPaint
+                    )
+                }
+
                 val x = (scrollX + gutterW - dp(6f)).toFloat()
                 for (i in first..last) {
-                    val baseline = l.getLineBaseline(i)
+                    // 본문과 같은 베이스라인 → 글자와 줄 번호 수평 정렬
+                    val baseline = l.getLineBaseline(i).toFloat()
                     val num = (i + 1).toString()
-                    canvas.drawText(num, x, baseline.toFloat(), gutterPaint)
+                    val paint = if (i == curLine) gutterCurrentPaint else gutterPaint
+                    canvas.drawText(num, x, baseline, paint)
                 }
             }
         }
@@ -373,18 +423,21 @@ class NotepadEditText(context: Context) : EditText(context) {
         postOnAnimation(edgeScroll)
     }
 
-    /**
-     * 사용자가 손가락으로 스크롤하는 동안에는
-     * 커서/선택 위치를 화면에 맞추려는 보정을 막는다.
-     * (조금만 스크롤되고 튕기듯 멈추는 주원인)
-     */
+    private fun hideIme() {
+        try {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.hideSoftInputFromWindow(windowToken, 0)
+        } catch (_: Exception) { }
+    }
+
+    /** 스크롤 중에는 커서 위치 보정 금지 */
     override fun bringPointIntoView(offset: Int): Boolean {
-        if (userScrolling || fingerDown) return false
+        if (userScrolling || fingerDown || didDragScroll) return false
         return super.bringPointIntoView(offset)
     }
 
     override fun requestRectangleOnScreen(rectangle: Rect?, immediate: Boolean): Boolean {
-        if (userScrolling || fingerDown) return false
+        if (userScrolling || fingerDown || didDragScroll) return false
         return super.requestRectangleOnScreen(rectangle, immediate)
     }
 
@@ -394,12 +447,20 @@ class NotepadEditText(context: Context) : EditText(context) {
                 stopFling()
                 fingerDown = true
                 userScrolling = false
+                didDragScroll = false
+                downX = event.x
+                downY = event.y
                 touchSelecting = selectionStart != selectionEnd
                 parent?.requestDisallowInterceptTouchEvent(true)
             }
             MotionEvent.ACTION_MOVE -> {
                 val hasSelection = selectionStart != selectionEnd
-                if (hasSelection) touchSelecting = true
+                if (hasSelection &&
+                    (abs(event.x - downX) > touchSlop || abs(event.y - downY) > touchSlop)
+                ) {
+                    // 선택이 있는 상태에서 움직이면 선택 확장으로 본다
+                    touchSelecting = true
+                }
                 if (touchSelecting && hasSelection && height > 0) {
                     val edge = dp(64f).toFloat()
                     val y = event.y
@@ -414,30 +475,38 @@ class NotepadEditText(context: Context) : EditText(context) {
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 stopEdgeScroll()
-                touchSelecting = false
                 fingerDown = false
-                // 플링이 없으면 잠시 후 userScrolling 해제
-                if (scroller.isFinished) {
-                    postDelayed({ userScrolling = false }, 50)
-                }
                 parent?.requestDisallowInterceptTouchEvent(false)
             }
         }
 
-        // 선택 핸들/롱프레스 선택은 기본 EditText 에 맡기고,
-        // 일반 드래그 스크롤·플링은 GestureDetector 가 처리
-        val handledByGesture = flingDetector.onTouchEvent(event)
-        if (handledByGesture && event.actionMasked == MotionEvent.ACTION_MOVE && !touchSelecting) {
-            // 스크롤 중이면 커서 이동/선택 확장을 막기 위해 true 소비
+        // 선택 드래그 중에는 기본 EditText 에 맡김
+        if (touchSelecting && selectionStart != selectionEnd) {
+            flingDetector.onTouchEvent(event)
+            return super.onTouchEvent(event)
+        }
+
+        flingDetector.onTouchEvent(event)
+
+        // 스크롤 제스처로 판정되면 커서를 옮기거나 키보드를 올리지 않음
+        if (didDragScroll || userScrolling) {
+            if (event.actionMasked == MotionEvent.ACTION_UP ||
+                event.actionMasked == MotionEvent.ACTION_CANCEL
+            ) {
+                // 스크롤 끝: 키보드가 올라왔다면 내림
+                hideIme()
+                if (scroller.isFinished) {
+                    userScrolling = false
+                    // 다음 탭 제스처를 위해 플래그는 UP 처리 후 잠시 유지했다가 해제
+                    post { didDragScroll = false }
+                }
+            }
+            // super 를 호출하지 않아 커서 이동/포커스 탭 처리가 일어나지 않음
             return true
         }
-        val handled = super.onTouchEvent(event)
-        return handled || handledByGesture
-    }
 
-    override fun computeScroll() {
-        // OverScroller 기반 플링은 flingStep 에서 처리
-        super.computeScroll()
+        // 탭(짧은 터치)만 기본 처리 → 커서 배치 + 키보드
+        return super.onTouchEvent(event)
     }
 
     override fun onScrollChanged(horiz: Int, vert: Int, oldHoriz: Int, oldVert: Int) {
@@ -449,8 +518,7 @@ class NotepadEditText(context: Context) : EditText(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         onMetrics?.invoke()
-        // 키보드 등으로 높이가 바뀔 때만 커서 위치로 맞춤 (사용자 스크롤과 충돌 방지)
-        if (h != oldh && oldh > 0 && hasFocus() && !userScrolling && !fingerDown) {
+        if (h != oldh && oldh > 0 && hasFocus() && !userScrolling && !fingerDown && !didDragScroll) {
             post { revealOffset(selectionEnd) }
         }
     }
@@ -458,6 +526,8 @@ class NotepadEditText(context: Context) : EditText(context) {
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
         super.onSelectionChanged(selStart, selEnd)
         onSelection?.invoke(selStart, selEnd)
+        // 현재 줄 하이라이트 갱신
+        if (showLineNumbers) invalidate()
     }
 }
 
