@@ -53,7 +53,7 @@ class NotepadEditText(context: Context) : EditText(context) {
                 val y = scroller.currY.coerceIn(0, maxScrollY())
                 if (y != scrollY) {
                     // scrollTo 대신 직접 스크롤해 커서 보정이 끼어들지 않게
-                    super.scrollTo(0, y)
+                    scrollTo(0, y)
                     onMetrics?.invoke()
                     if (showLineNumbers) invalidate()
                 }
@@ -82,7 +82,7 @@ class NotepadEditText(context: Context) : EditText(context) {
             userScrolling = true
             val next = (scrollY + distanceY.roundToInt()).coerceIn(0, range)
             if (next != scrollY) {
-                super.scrollTo(0, next)
+                scrollTo(0, next)
                 onMetrics?.invoke()
                 if (showLineNumbers) invalidate()
             }
@@ -116,7 +116,7 @@ class NotepadEditText(context: Context) : EditText(context) {
             val step = dp(16f) * edgeDir
             val next = (scrollY + step).coerceIn(0, maxScrollY())
             if (next != scrollY) {
-                super.scrollTo(0, next)
+                scrollTo(0, next)
                 onMetrics?.invoke()
                 if (showLineNumbers) invalidate()
             }
@@ -245,7 +245,7 @@ class NotepadEditText(context: Context) : EditText(context) {
         stopFling()
         val t = y.coerceIn(0, maxScrollY())
         if (t != scrollY) {
-            super.scrollTo(0, t)
+            scrollTo(0, t)
             onMetrics?.invoke()
             if (showLineNumbers) invalidate()
         }
