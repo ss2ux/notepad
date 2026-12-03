@@ -41,32 +41,57 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.Create
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FindReplace
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
-import androidx.compose.material.icons.outlined.Redo
+import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.SaveAs
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SelectAll
-import androidx.compose.material.icons.outlined.List
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Undo
+import androidx.compose.material.icons.outlined.Redo
+import androidx.compose.material.icons.outlined.List
+import androidx.compose.material.icons.outlined.ExitToApp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Divider
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -279,7 +304,23 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
     var replaceValue by remember { mutableStateOf(TextFieldValue("")) }
     var pendingReplaceAll by remember { mutableStateOf<Int?>(null) }
     var reloadDialog by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var fileMenuOpen by remember { mutableStateOf(false) }
+    var editMenuOpen by remember { mutableStateOf(false) }
+    var moreMenuOpen by remember { mutableStateOf(false) }
+    val prefs = remember { Prefs(context) }
+    var wordWrap by remember { mutableStateOf(prefs.wordWrap) }
+    var autoIndent by remember { mutableStateOf(prefs.autoIndent) }
+    var sessionResume by remember { mutableStateOf(prefs.sessionResume) }
+    var showLineNumbers by remember { mutableStateOf(prefs.showLineNumbers) }
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
     val query = searchValue.text
+
+    // 설정 적용
+    LaunchedEffect(wordWrap, showLineNumbers) {
+        edit.setWordWrapEnabled(wordWrap)
+        edit.setShowLineNumbers(showLineNumbers)
+    }
 
     // ---- DeepL / Google 번역 (선택 메뉴) ----
     // 1) PROCESS_TEXT 결과  2) 복사 후 복귀 시 클립보드
@@ -507,7 +548,11 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
     }
 
     val openLauncher = rememberLauncherForActivityResult(OpenDocumentRw()) { u ->
-        if (u != null) scope.launch { vm.open(u) }
+        if (u != null) scope.launch {
+            // 현재 탭 상태 보존 후 새 탭으로 연다
+            vm.stash(edit.text.toString(), edit.selectionStart, edit.selectionEnd, edit.scrollY)
+            vm.open(u, newTab = true)
+        }
     }
     // octet-stream 으로 만들어야 "이름.vtt" 뒤에 ".txt" 가 따라 붙지 않는다
     val saveAsLauncher = rememberLauncherForActivityResult(
@@ -580,7 +625,9 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
                 u,
                 edit.selectionStart.coerceAtLeast(0),
                 edit.selectionEnd.coerceAtLeast(0),
-                edit.scrollY
+                edit.scrollY,
+                newTab = false,
+                forceReload = true
             )
         }
     }
@@ -776,110 +823,317 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
     val accentColor = MaterialTheme.colorScheme.primary.toArgb()
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize().imePadding(),
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = (if (vm.dirty || vm.externalChange) "* " else "") + vm.name,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                },
-                navigationIcon = {
-                    IconButton(
-                        onClick = { guardDiscard { openLauncher.launch(arrayOf("*/*")) } },
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(Icons.Outlined.FolderOpen, contentDescription = "파일 열기")
-                    }
-                }
-            )
-        },
-        bottomBar = {
-            BottomBar(
-                canUndo = vm.history.canUndo,
-                canRedo = vm.history.canRedo,
-                canReload = vm.uri != null && !vm.busy,
-                reloadAccent = vm.externalChange,
-                searchOpen = searchOpen,
-                onUndo = { applyHistory(true) },
-                onRedo = { applyHistory(false) },
-                onReload = { reloadDialog = true },
-                onSearch = { if (searchOpen) closeSearch() else openSearch() },
-                onSelectAll = {
-                    edit.requestFocus()
-                    edit.selectAll()
-                },
-                onLineSelect = { lineSelectOpen = true },
-                onSave = { save() },
-                onSaveAs = { saveAs() }
-            )
+    fun pasteFromClipboard() {
+        try {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = cm.primaryClip ?: return
+            if (clip.itemCount <= 0) return
+            val paste = clip.getItemAt(0).coerceToText(context)?.toString() ?: return
+            val start = edit.selectionStart.coerceAtMost(edit.selectionEnd).coerceAtLeast(0)
+            val endSel = edit.selectionStart.coerceAtLeast(edit.selectionEnd).coerceAtMost(edit.text.length)
+            refs.applying = false
+            refs.pendingPaste = true
+            edit.text.replace(start, endSel, paste)
+            val caret = (start + paste.length).coerceIn(0, edit.text.length)
+            edit.setSelection(caret)
+            edit.requestFocus()
+        } catch (_: Exception) { }
+    }
+
+    fun shareText() {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, edit.text.toString())
+            putExtra(Intent.EXTRA_TITLE, vm.name)
         }
-    ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
-            if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            // 브라우저처럼 여러 파일 탭
-            TabStrip(
-                tabs = vm.tabs,
-                activeIdx = vm.activeIdx,
-                epoch = vm.tabsEpoch,
-                onSelect = { i ->
-                    if (i == vm.activeIdx) return@TabStrip
-                    vm.stash(edit.text.toString(), edit.selectionStart, edit.selectionEnd, edit.scrollY)
-                    vm.selectTab(i)
-                },
-                onClose = { i ->
-                    val wasActive = i == vm.activeIdx
-                    if (wasActive) {
-                        vm.stash(edit.text.toString(), edit.selectionStart, edit.selectionEnd, edit.scrollY)
-                    }
-                    val dirtyTab = vm.tabs.getOrNull(i)?.dirty == true
-                    if (dirtyTab) {
-                        // 간단히: 수정된 탭도 닫기 허용(저장은 사용자가 먼저)
-                    }
-                    vm.closeTab(i)
-                }
-            )
-            if (searchOpen) {
-                SearchBar(
-                    value = searchValue,
-                    onValueChange = ::onQueryChange,
-                    countLabel = countLabel,
-                    onPrev = { step(false) },
-                    onNext = { step(true) },
-                    onClose = { closeSearch() },
-                    focus = searchFocus,
-                    replaceOpen = replaceOpen,
-                    onToggleReplace = { replaceOpen = !replaceOpen },
-                    replaceValue = replaceValue,
-                    onReplaceChange = { replaceValue = it },
-                    canReplace = query.isNotEmpty() && !vm.busy,
-                    onReplaceOne = { replaceOne() },
-                    onReplaceAll = { requestReplaceAll() }
-                )
-            }
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .onSizeChanged { trackPx = it.height.toFloat() }
-            ) {
-                AndroidView(
-                    factory = { edit },
-                    update = { v ->
-                        v.isEnabled = !vm.busy
-                        v.setTextColor(textColor)
-                        v.applyAccent(accentColor)
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-                VerticalScrollbar(metrics, trackPx) { y -> edit.scrollToY(y) }
+        context.startActivity(Intent.createChooser(send, "공유"))
+    }
+
+    fun newFile() {
+        guardDiscard {
+            vm.stash(edit.text.toString(), edit.selectionStart, edit.selectionEnd, edit.scrollY)
+            // 현재가 비어 있으면 그대로, 아니면 새 탭
+            val empty = vm.uri == null && !vm.dirty && edit.text.isEmpty()
+            if (empty) {
+                // already blank
+            } else {
+                vm.newBlankTab()
             }
         }
     }
+
+    fun closeCurrentTab() {
+        val idx = vm.activeIdx
+        vm.stash(edit.text.toString(), edit.selectionStart, edit.selectionEnd, edit.scrollY)
+        vm.closeTab(idx)
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet(modifier = Modifier.width(280.dp)) {
+                Text(
+                    "메뉴",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(16.dp)
+                )
+                Divider()
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Outlined.Storage, contentDescription = null) },
+                    label = { Text("내부 저장소") },
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        openLauncher.launch(arrayOf("*/*"))
+                    }
+                )
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Outlined.History, contentDescription = null) },
+                    label = { Text("최근 파일") },
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        // SAF 최근 문서로 열기 (시스템 파일 선택기)
+                        openLauncher.launch(arrayOf("*/*"))
+                    }
+                )
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
+                    label = { Text("설정") },
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        settingsOpen = true
+                    }
+                )
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Outlined.ExitToApp, contentDescription = null) },
+                    label = { Text("종료") },
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        if (vm.dirty) pendingDiscard = onExit else onExit()
+                    }
+                )
+            }
+        }
+    ) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize().imePadding(),
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = (if (vm.dirty || vm.externalChange) "* " else "") + vm.name,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = { scope.launch { drawerState.open() } },
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(Icons.Outlined.Menu, contentDescription = "메뉴")
+                        }
+                    },
+                    actions = {
+                        // + 파일 메뉴
+                        Box {
+                            IconButton(onClick = { fileMenuOpen = true }) {
+                                Icon(Icons.Outlined.Add, contentDescription = "파일")
+                            }
+                            DropdownMenu(expanded = fileMenuOpen, onDismissRequest = { fileMenuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("새로 만들기") },
+                                    onClick = { fileMenuOpen = false; newFile() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("열기") },
+                                    onClick = {
+                                        fileMenuOpen = false
+                                        openLauncher.launch(arrayOf("*/*"))
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("저장") },
+                                    onClick = { fileMenuOpen = false; save() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("다른 이름으로 저장") },
+                                    onClick = { fileMenuOpen = false; saveAs() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("다시 로드") },
+                                    enabled = vm.uri != null && !vm.busy,
+                                    onClick = { fileMenuOpen = false; reloadDialog = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("닫기") },
+                                    onClick = { fileMenuOpen = false; closeCurrentTab() }
+                                )
+                            }
+                        }
+                        // 연필 편집 메뉴
+                        Box {
+                            IconButton(onClick = { editMenuOpen = true }) {
+                                Icon(Icons.Outlined.Edit, contentDescription = "편집")
+                            }
+                            DropdownMenu(expanded = editMenuOpen, onDismissRequest = { editMenuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("되돌리기") },
+                                    enabled = vm.history.canUndo,
+                                    onClick = { editMenuOpen = false; applyHistory(true) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("다시 하기") },
+                                    enabled = vm.history.canRedo,
+                                    onClick = { editMenuOpen = false; applyHistory(false) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("전체 선택") },
+                                    onClick = {
+                                        editMenuOpen = false
+                                        edit.requestFocus()
+                                        edit.selectAll()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("붙여넣기") },
+                                    onClick = { editMenuOpen = false; pasteFromClipboard() }
+                                )
+                            }
+                        }
+                        // 점 3개 더보기
+                        Box {
+                            IconButton(onClick = { moreMenuOpen = true }) {
+                                Icon(Icons.Outlined.MoreVert, contentDescription = "더보기")
+                            }
+                            DropdownMenu(expanded = moreMenuOpen, onDismissRequest = { moreMenuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("검색") },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        if (searchOpen) closeSearch() else openSearch()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("공유") },
+                                    onClick = { moreMenuOpen = false; shareText() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("줄 번호로 이동") },
+                                    onClick = { moreMenuOpen = false; lineSelectOpen = true }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text("워드 랩", modifier = Modifier.weight(1f))
+                                            Checkbox(
+                                                checked = wordWrap,
+                                                onCheckedChange = null
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        wordWrap = !wordWrap
+                                        prefs.wordWrap = wordWrap
+                                        // 메뉴는 유지하지 않고 닫아 상태 반영
+                                        moreMenuOpen = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                )
+            },
+            bottomBar = {
+                BottomBar(
+                    canUndo = vm.history.canUndo,
+                    canRedo = vm.history.canRedo,
+                    canPrevTab = vm.activeIdx > 0,
+                    canNextTab = vm.activeIdx < vm.tabs.lastIndex,
+                    searchOpen = searchOpen,
+                    onOpen = { openLauncher.launch(arrayOf("*/*")) },
+                    onPaste = { pasteFromClipboard() },
+                    onUndo = { applyHistory(true) },
+                    onRedo = { applyHistory(false) },
+                    onSearch = { if (searchOpen) closeSearch() else openSearch() },
+                    onPrevTab = {
+                        vm.stash(edit.text.toString(), edit.selectionStart, edit.selectionEnd, edit.scrollY)
+                        vm.moveActiveTab(-1)
+                    },
+                    onNextTab = {
+                        vm.stash(edit.text.toString(), edit.selectionStart, edit.selectionEnd, edit.scrollY)
+                        vm.moveActiveTab(1)
+                    },
+                    onSave = { save() },
+                    onCloseTab = { closeCurrentTab() }
+                )
+            }
+        ) { pad ->
+            Column(Modifier.padding(pad).fillMaxSize()) {
+                if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                // 탭이 2개 이상일 때만 표시
+                if (vm.tabs.size >= 2) {
+                    TabStrip(
+                        tabs = vm.tabs,
+                        activeIdx = vm.activeIdx,
+                        epoch = vm.tabsEpoch,
+                        onSelect = { i ->
+                            if (i == vm.activeIdx) return@TabStrip
+                            vm.stash(edit.text.toString(), edit.selectionStart, edit.selectionEnd, edit.scrollY)
+                            vm.selectTab(i)
+                        },
+                        onClose = { i ->
+                            val wasActive = i == vm.activeIdx
+                            if (wasActive) {
+                                vm.stash(edit.text.toString(), edit.selectionStart, edit.selectionEnd, edit.scrollY)
+                            }
+                            vm.closeTab(i)
+                        }
+                    )
+                }
+                if (searchOpen) {
+                    SearchBar(
+                        value = searchValue,
+                        onValueChange = ::onQueryChange,
+                        countLabel = countLabel,
+                        onPrev = { step(false) },
+                        onNext = { step(true) },
+                        onClose = { closeSearch() },
+                        focus = searchFocus,
+                        replaceOpen = replaceOpen,
+                        onToggleReplace = { replaceOpen = !replaceOpen },
+                        replaceValue = replaceValue,
+                        onReplaceChange = { replaceValue = it },
+                        canReplace = query.isNotEmpty() && !vm.busy,
+                        onReplaceOne = { replaceOne() },
+                        onReplaceAll = { requestReplaceAll() }
+                    )
+                }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .onSizeChanged { trackPx = it.height.toFloat() }
+                ) {
+                    AndroidView(
+                        factory = { edit },
+                        update = { v ->
+                            v.isEnabled = !vm.busy
+                            v.setTextColor(textColor)
+                            v.applyAccent(accentColor)
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    VerticalScrollbar(metrics, trackPx) { y -> edit.scrollToY(y) }
+                }
+            }
+        }
+    }
+
 
 
     if (lineSelectOpen) {
@@ -952,6 +1206,57 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
         )
     }
 
+    if (settingsOpen) {
+        AlertDialog(
+            onDismissRequest = { settingsOpen = false },
+            title = { Text("설정") },
+            text = {
+                Column {
+                    SettingsRow(
+                        title = "워드 랩",
+                        subtitle = "화면 너비에 맞춰 자동 줄바꿈",
+                        checked = wordWrap,
+                        onToggle = {
+                            wordWrap = it
+                            prefs.wordWrap = it
+                        }
+                    )
+                    SettingsRow(
+                        title = "자동 들여쓰기",
+                        subtitle = "새 줄에서 이전 들여쓰기 유지",
+                        checked = autoIndent,
+                        onToggle = {
+                            autoIndent = it
+                            prefs.autoIndent = it
+                        }
+                    )
+                    SettingsRow(
+                        title = "세션 재개",
+                        subtitle = "다음 실행 시 열린 파일 다시 열기",
+                        checked = sessionResume,
+                        onToggle = {
+                            sessionResume = it
+                            prefs.sessionResume = it
+                        }
+                    )
+                    SettingsRow(
+                        title = "줄 번호",
+                        subtitle = "편집기 왼쪽에 줄 번호 표시",
+                        checked = showLineNumbers,
+                        onToggle = {
+                            showLineNumbers = it
+                            prefs.showLineNumbers = it
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { settingsOpen = false }) { Text("닫기") }
+            }
+        )
+    }
+
+
     if (reloadDialog) {
         AlertDialog(
             onDismissRequest = { reloadDialog = false },
@@ -990,35 +1295,62 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
 
 /** 하단 도구줄: 뒤로 / 앞으로 / 새로고침 / 검색 / 전체 선택 / 저장 / 다른 이름으로 저장 */
 @Composable
+private fun SettingsRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable { onToggle(!checked) }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Checkbox(checked = checked, onCheckedChange = onToggle)
+    }
+}
+
+@Composable
 private fun BottomBar(
     canUndo: Boolean,
     canRedo: Boolean,
-    canReload: Boolean,
-    reloadAccent: Boolean,
+    canPrevTab: Boolean,
+    canNextTab: Boolean,
     searchOpen: Boolean,
+    onOpen: () -> Unit,
+    onPaste: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
-    onReload: () -> Unit,
     onSearch: () -> Unit,
-    onSelectAll: () -> Unit,
-    onLineSelect: () -> Unit,
+    onPrevTab: () -> Unit,
+    onNextTab: () -> Unit,
     onSave: () -> Unit,
-    onSaveAs: () -> Unit
+    onCloseTab: () -> Unit
 ) {
     Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
-        // 배경은 시스템 내비게이션 바 뒤까지 깔고, 버튼은 그 위에 둔다
         Row(
             Modifier.navigationBarsPadding().fillMaxWidth().height(52.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            BarButton(Icons.Outlined.Undo, "뒤로", enabled = canUndo, onClick = onUndo)
+            BarButton(Icons.Outlined.FolderOpen, "불러오기", onClick = onOpen)
+            BarButton(Icons.Outlined.ContentPaste, "붙여넣기", onClick = onPaste)
+            BarButton(Icons.Outlined.Undo, "이전으로", enabled = canUndo, onClick = onUndo)
             BarButton(Icons.Outlined.Redo, "앞으로", enabled = canRedo, onClick = onRedo)
-            BarButton(Icons.Outlined.Refresh, "파일에서 다시 불러오기", enabled = canReload, accent = reloadAccent, onClick = onReload)
-            BarButton(Icons.Outlined.Search, "검색", accent = searchOpen, onClick = onSearch)
-            BarButton(Icons.Outlined.SelectAll, "전체 선택", onClick = onSelectAll)
-            BarButton(Icons.Outlined.List, "줄 선택", onClick = onLineSelect)
-            BarButton(Icons.Outlined.Save, "저장", onClick = onSave)
-            BarButton(Icons.Outlined.SaveAs, "다른 이름으로 저장", onClick = onSaveAs)
+            BarButton(Icons.Outlined.Search, "찾기", accent = searchOpen, onClick = onSearch)
+            BarButton(Icons.Outlined.ChevronLeft, "좌 탭 이동", enabled = canPrevTab, onClick = onPrevTab)
+            BarButton(Icons.Outlined.ChevronRight, "우 탭 이동", enabled = canNextTab, onClick = onNextTab)
+            BarButton(Icons.Outlined.Save, "저장하기", onClick = onSave)
+            BarButton(Icons.Outlined.Close, "현재 탭 삭제", onClick = onCloseTab)
         }
     }
 }

@@ -170,6 +170,29 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
         tabsEpoch++
     }
 
+    /** 빈 새 탭을 만들고 그쪽으로 전환 */
+    fun newBlankTab() {
+        val nt = EditorTab()
+        tabList.add(nt)
+        activeIdx = tabList.lastIndex
+        nt.docVersion++
+        publishFrom(nt)
+        docVersion = nt.docVersion
+        tabsEpoch++
+    }
+
+    /** 활성 탭을 좌/우로 이동 (delta = -1 또는 +1) */
+    fun moveActiveTab(delta: Int) {
+        val target = activeIdx + delta
+        if (target !in tabList.indices) return
+        activeIdx = target
+        val t = cur()
+        t.docVersion++
+        publishFrom(t)
+        docVersion = t.docVersion
+        tabsEpoch++
+    }
+
     fun openFromIntent(u: Uri) {
         viewModelScope.launch { open(u, newTab = true) }
     }
@@ -207,13 +230,14 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
         selStart: Int = 0,
         selEnd: Int = 0,
         scrollY: Int = 0,
-        newTab: Boolean = true
+        newTab: Boolean = true,
+        forceReload: Boolean = false
     ) {
         busy = true
         try {
-            // 같은 파일이 이미 탭에 있으면 그 탭으로
+            // 같은 파일이 이미 탭에 있으면 그 탭으로 (forceReload 가 아니면 내용 다시 읽지 않음)
             val existing = tabList.indexOfFirst { it.uri == u }
-            if (existing >= 0) {
+            if (existing >= 0 && !forceReload) {
                 activeIdx = existing
                 publishFrom(cur())
                 docVersion = cur().docVersion
@@ -226,7 +250,10 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
                 TextCodec.decode(bytes) to sig(bytes)
             }
 
-            val t = if (newTab) {
+            val t = if (existing >= 0) {
+                activeIdx = existing
+                tabList[existing]
+            } else if (newTab) {
                 // 현재가 빈 제목없음이고 안 고쳤으면 그 탭 재사용
                 val empty = cur().uri == null && !cur().dirty && cur().docText.isEmpty()
                 if (empty) cur() else {

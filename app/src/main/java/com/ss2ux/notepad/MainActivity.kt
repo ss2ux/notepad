@@ -20,16 +20,27 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         // 파일을 눌러서 들어온 경우 바로 연다 (화면 회전 등으로 다시 만들어질 때는 다시 열지 않는다)
-        val i = intent
-        val act = i?.action
-        if (savedInstanceState == null && i != null &&
-            (act == Intent.ACTION_VIEW || act == Intent.ACTION_EDIT)
-        ) {
-            i.data?.let { vm.openFromIntent(it) }
+        if (savedInstanceState == null) {
+            handleOpenIntent(intent)
         }
 
         setContent {
             AppTheme { EditorScreen(vm = vm, onExit = { finish() }) }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // 이미 앱이 떠 있는 상태에서 파일 관리자로 다른 파일을 열면 새 탭으로
+        handleOpenIntent(intent)
+    }
+
+    private fun handleOpenIntent(i: Intent?) {
+        if (i == null) return
+        val act = i.action
+        if (act == Intent.ACTION_VIEW || act == Intent.ACTION_EDIT) {
+            i.data?.let { vm.openFromIntent(it) }
         }
     }
 }
