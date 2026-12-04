@@ -80,6 +80,154 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
 
     val history: EditHistory get() = cur().history
 
+    // ---- 치환 규칙 (자막다듬기와 같은 엔진) ---------------------------------
+    private val ruleStore = RuleStore(app)
+    private val prefs = Prefs(app)
+    private val loadedRules = ruleStore.load()
+    private val dedupedRules = RuleStore.dedupe(loadedRules)
+    var rules by mutableStateOf(dedupedRules)
+        private set
+    var ruleTabs by mutableStateOf(
+        (prefs.ruleTabs + dedupedRules.map { it.tab }.filter { it.isNotEmpty() }).distinct()
+    )
+        private set
+    var ruleSort by mutableStateOf(prefs.ruleSort)
+        private set
+    var cleanOptions by mutableStateOf(prefs.loadCleanOptions())
+        private set
+    private var nextRuleId = (dedupedRules.maxOfOrNull { it.id } ?: 0L) + 1L
+
+    init {
+        if (dedupedRules.size != loadedRules.size) {
+            viewModelScope.launch(Dispatchers.IO) { ruleStore.save(dedupedRules) }
+        }
+    }
+
+    private fun persistRules() {
+        val snapshot = rules
+        viewModelScope.launch(Dispatchers.IO) { ruleStore.save(snapshot) }
+    }
+
+    fun updateCleanOptions(o: CleanOptions) {
+        cleanOptions = o
+        prefs.saveCleanOptions(o)
+    }
+
+    fun changeRuleSort(i: Int) {
+        ruleSort = i.coerceIn(0, 2)
+        prefs.ruleSort = ruleSort
+    }
+
+    fun addRuleTab(name: String): Boolean {
+        val n = name.trim()
+        if (n.isEmpty() || n in ruleTabs) return false
+        ruleTabs = ruleTabs + n
+        prefs.ruleTabs = ruleTabs
+        return true
+    }
+
+    fun removeRuleTab(name: String) {
+        ruleTabs = ruleTabs.filter { it != name }
+        prefs.ruleTabs = ruleTabs
+        // 해당 탭을 쓰던 규칙은 탭 없음으로
+        val changed = rules.map { if (it.tab == name) it.copy(tab = "") else it }
+        if (changed != rules) {
+            rules = changed
+            persistRules()
+        }
+    }
+
+    fun addRule(
+        find: String,
+        replace: String,
+        regex: Boolean,
+        speech: Speech,
+        polish: Boolean,
+        tab: String
+    ) {
+        val f = find
+        if (f.isEmpty()) return
+        if (rules.any { RuleStore.sameRule(it, f, replace, regex, speech) }) return
+        val r = Rule(nextRuleId++, f, replace, regex, true, speech, polish, tab.trim())
+        rules = rules + r
+        if (r.tab.isNotEmpty() && r.tab !in ruleTabs) {
+            ruleTabs = ruleTabs + r.tab
+            prefs.ruleTabs = ruleTabs
+        }
+        persistRules()
+    }
+
+    fun updateRule(r: Rule) {
+        rules = rules.map { if (it.id == r.id) r else it }
+        if (r.tab.isNotEmpty() && r.tab !in ruleTabs) {
+            ruleTabs = ruleTabs + r.tab
+            prefs.ruleTabs = ruleTabs
+        }
+        persistRules()
+    }
+
+    fun deleteRule(r: Rule) {
+        rules = rules.filter { it.id != r.id }
+        persistRules()
+    }
+
+    fun sortedRules(list: List<Rule> = rules): List<Rule> = when (ruleSort) {
+        1 -> list.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.find })
+        2 -> list.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.replace })
+        else -> list
+    }
+
+    /**
+     * 현재 문서에 규칙을 적용한다.
+     * 자막(srt/vtt/lrc)이면 타임스탬프·번호·헤더 줄은 건드리지 않고 본문만 치환한다.
+     * @return Pair(새 텍스트, 바뀐 본문 줄 수)
+     */
+    fun applyRulesToText(text: String, fileName: String, options: CleanOptions = cleanOptions): Pair<String, Int> {
+        val active = rules.filter {
+            it.enabled && !it.polish && (it.speech == Speech.ALL || it.speech == options.speech)
+        }
+        if (active.isEmpty()) return text to 0
+        val doc = Doc.parse(fileName.ifBlank { name }, text)
+        val cleaner = Cleaner(active, options)
+        val commonCleaner = if (options.speech == Speech.ALL) cleaner
+        else Cleaner(active.filter { it.speech == Speech.ALL }, options)
+        val monologue = Regex("\.\.|…")
+        val bodies = ArrayList<String>(doc.lines.size)
+        var changed = 0
+        for (ln in doc.lines) {
+            if (!ln.editable) {
+                bodies.add(ln.body)
+            } else {
+                val after = (if (monologue.containsMatchIn(ln.body)) commonCleaner else cleaner).clean(ln.body)
+                bodies.add(after)
+                if (after != ln.body) changed++
+            }
+        }
+        return doc.render(bodies) to changed
+    }
+
+    fun importRulesFromTsv(text: String): Int {
+        val incoming = RuleStore.fromTsv(text, nextRuleId)
+        if (incoming.isEmpty()) return 0
+        nextRuleId = (incoming.maxOfOrNull { it.id } ?: nextRuleId) + 1
+        val merged = RuleStore.dedupe(rules + incoming)
+        val added = merged.size - rules.size
+        rules = merged
+        val tabs = (ruleTabs + incoming.map { it.tab }.filter { it.isNotEmpty() }).distinct()
+        if (tabs != ruleTabs) {
+            ruleTabs = tabs
+            prefs.ruleTabs = tabs
+        }
+        persistRules()
+        return added
+    }
+
+    fun exportRulesTsv(regexOnly: Boolean = false): String {
+        val list = if (regexOnly) rules.filter { it.regex } else rules
+        return RuleStore.toTsv(list)
+    }
+
+
     private var saving = false
     private val resolver get() = getApplication<Application>().contentResolver
 

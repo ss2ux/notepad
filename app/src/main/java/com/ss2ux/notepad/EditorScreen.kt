@@ -300,6 +300,8 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
     var replaceOpen by remember { mutableStateOf(false) }
     var lineSelectOpen by remember { mutableStateOf(false) }
     var lineRemoveOpen by remember { mutableStateOf(false) }
+    var applyRulesOpen by remember { mutableStateOf(false) }
+    var rulesManageOpen by remember { mutableStateOf(false) }
     var lineStartStr by remember { mutableStateOf("1") }
     var lineEndStr by remember { mutableStateOf("1") }
     var replaceValue by remember { mutableStateOf(TextFieldValue("")) }
@@ -1037,6 +1039,20 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
                                     }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("규칙으로 치환") },
+                                    onClick = {
+                                        editMenuOpen = false
+                                        applyRulesOpen = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("치환 규칙 관리") },
+                                    onClick = {
+                                        editMenuOpen = false
+                                        rulesManageOpen = true
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("붙여넣기") },
                                     onClick = { editMenuOpen = false; pasteFromClipboard() }
                                 )
@@ -1247,6 +1263,42 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
                 applyLineRemoval(nt, n)
             },
             onMessage = { vm.message = it }
+        )
+    }
+
+    if (applyRulesOpen) {
+        ApplyRulesDialog(
+            vm = vm,
+            getText = { edit.text.toString() },
+            fileName = vm.name,
+            onApplied = { nt, n ->
+                applyRulesOpen = false
+                val snap = edit.text.toString()
+                if (nt != snap) {
+                    val sy = edit.scrollY
+                    val sel = min(edit.selectionStart, edit.selectionEnd).coerceAtLeast(0)
+                    refs.loading = true
+                    edit.setText(nt)
+                    refs.loading = false
+                    vm.history.record(0, snap, nt, merge = false)
+                    edit.setSelection(sel.coerceAtMost(nt.length))
+                    vm.markEdited()
+                    textVersion++
+                    edit.doOnLayout { edit.scrollToY(sy) }
+                }
+                vm.message = if (n > 0) "${n}개 본문 줄을 치환했어요" else "바뀐 줄이 없어요"
+            },
+            onDismiss = { applyRulesOpen = false },
+            onManageRules = {
+                applyRulesOpen = false
+                rulesManageOpen = true
+            }
+        )
+    }
+    if (rulesManageOpen) {
+        RulesManageDialog(
+            vm = vm,
+            onDismiss = { rulesManageOpen = false }
         )
     }
 
