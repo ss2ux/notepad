@@ -191,7 +191,7 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
         val cleaner = Cleaner(active, options)
         val commonCleaner = if (options.speech == Speech.ALL) cleaner
         else Cleaner(active.filter { it.speech == Speech.ALL }, options)
-        val monologue = Regex("\.\.|…")
+        val monologue = Regex("""\.\.|…""")
         val bodies = ArrayList<String>(doc.lines.size)
         var changed = 0
         for (ln in doc.lines) {
