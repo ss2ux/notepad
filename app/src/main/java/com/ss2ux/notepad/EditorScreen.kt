@@ -299,6 +299,7 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
     var searchValue by remember { mutableStateOf(TextFieldValue("")) }
     var replaceOpen by remember { mutableStateOf(false) }
     var lineSelectOpen by remember { mutableStateOf(false) }
+    var lineRemoveOpen by remember { mutableStateOf(false) }
     var lineStartStr by remember { mutableStateOf("1") }
     var lineEndStr by remember { mutableStateOf("1") }
     var replaceValue by remember { mutableStateOf(TextFieldValue("")) }
@@ -792,6 +793,23 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
         }
     }
 
+    /** 기호로 줄 지우기: 새 글로 통째로 바꾸고, 한 번에 되돌릴 수 있게 기록 */
+    fun applyLineRemoval(nt: String, n: Int) {
+        val snap = edit.text.toString()
+        if (nt == snap) return
+        val sy = edit.scrollY
+        val sel = min(edit.selectionStart, edit.selectionEnd).coerceAtLeast(0)
+        refs.loading = true
+        edit.setText(nt)
+        refs.loading = false
+        vm.history.record(0, snap, nt, merge = false)
+        edit.setSelection(sel.coerceAtMost(nt.length))
+        vm.markEdited()
+        textVersion++
+        edit.doOnLayout { edit.scrollToY(sy) }
+        vm.message = "${n}줄을 지웠어요"
+    }
+
     fun openSearch() {
         val lo = min(edit.selectionStart, edit.selectionEnd)
         val hi = max(edit.selectionStart, edit.selectionEnd)
@@ -1012,6 +1030,13 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
                                     }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("기호로 줄 지우기") },
+                                    onClick = {
+                                        editMenuOpen = false
+                                        lineRemoveOpen = true
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("붙여넣기") },
                                     onClick = { editMenuOpen = false; pasteFromClipboard() }
                                 )
@@ -1210,6 +1235,18 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
             dismissButton = {
                 TextButton(onClick = { lineSelectOpen = false }) { Text("취소") }
             }
+        )
+    }
+
+    if (lineRemoveOpen) {
+        LineRemoveDialog(
+            getText = { edit.text.toString() },
+            onDismiss = { lineRemoveOpen = false },
+            onApply = { nt, n ->
+                lineRemoveOpen = false
+                applyLineRemoval(nt, n)
+            },
+            onMessage = { vm.message = it }
         )
     }
 
