@@ -21,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -850,8 +852,12 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
         }
     }
 
-    BackHandler(enabled = vm.dirty) { pendingDiscard = onExit }
+    // 슬라이드 메뉴가 열려 있으면 뒤로가기로 닫기 (메뉴 항목을 강제 클릭하지 않아도 됨)
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
     BackHandler(enabled = searchOpen) { closeSearch() }
+    BackHandler(enabled = vm.dirty) { pendingDiscard = onExit }
 
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
     val accentColor = MaterialTheme.colorScheme.primary.toArgb()
@@ -1052,13 +1058,6 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
                                     onClick = {
                                         editMenuOpen = false
                                         applyRulesOpen = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("치환 규칙 관리") },
-                                    onClick = {
-                                        editMenuOpen = false
-                                        rulesManageOpen = true
                                     }
                                 )
                                 DropdownMenuItem(
@@ -1297,11 +1296,7 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
                 }
                 vm.message = if (n > 0) "${n}개 본문 줄을 치환했어요" else "바뀐 줄이 없어요"
             },
-            onDismiss = { applyRulesOpen = false },
-            onManageRules = {
-                applyRulesOpen = false
-                rulesManageOpen = true
-            }
+            onDismiss = { applyRulesOpen = false }
         )
     }
     if (rulesManageOpen) {
@@ -1329,11 +1324,17 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
     }
 
     if (settingsOpen) {
+        val co = vm.cleanOptions
         AlertDialog(
             onDismissRequest = { settingsOpen = false },
             title = { Text("설정") },
             text = {
-                Column {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 480.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
                     SettingsRow(
                         title = "워드 랩",
                         subtitle = "화면 너비에 맞춰 자동 줄바꿈",
@@ -1370,6 +1371,54 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
                             prefs.showLineNumbers = it
                         }
                     )
+
+                    Text(
+                        "규칙 치환 옵션",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)
+                    )
+                    SettingsRow(
+                        title = "조사 보정",
+                        subtitle = "치환 뒤 조사(이/가, 을/를 등)를 받침에 맞게",
+                        checked = co.fixJosa,
+                        onToggle = { vm.updateCleanOptions(co.copy(fixJosa = it)) }
+                    )
+                    SettingsRow(
+                        title = "글자 반복 압축",
+                        subtitle = "ㅋㅋㅋㅋ → ㅋㅋ",
+                        checked = co.compressChars,
+                        onToggle = { vm.updateCleanOptions(co.copy(compressChars = it)) }
+                    )
+                    SettingsRow(
+                        title = "단어 반복 압축",
+                        subtitle = "같은 단어가 연속되면 줄임",
+                        checked = co.compressWords,
+                        onToggle = { vm.updateCleanOptions(co.copy(compressWords = it)) }
+                    )
+                    SettingsRow(
+                        title = "유니코드 정규화(NFC)",
+                        subtitle = "분리된 한글 자모 등을 합침",
+                        checked = co.normalize,
+                        onToggle = { vm.updateCleanOptions(co.copy(normalize = it)) }
+                    )
+
+                    Text(
+                        "치환 규칙",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)
+                    )
+                    Text(
+                        "규칙 목록·제외 단어 불러오기/내보내기는 여기서 관리합니다.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TextButton(
+                        onClick = {
+                            settingsOpen = false
+                            rulesManageOpen = true
+                        },
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) { Text("치환 규칙 관리") }
                 }
             },
             confirmButton = {

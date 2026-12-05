@@ -51,7 +51,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 규칙으로 치환 적용 결과 미리보기/확인 + 규칙 관리 화면.
+ * 규칙으로 치환: 말투만 고르고 바로 적용.
+ * 조사 보정·압축·정규화·제외 단어·규칙 목록은 설정 / 치환 규칙 관리에서 다룬다.
  * 타임스탬프·번호·헤더는 SubtitleDoc 파싱으로 보호한다.
  */
 
@@ -61,51 +62,26 @@ fun ApplyRulesDialog(
     getText: () -> String,
     fileName: String,
     onApplied: (newText: String, changedLines: Int) -> Unit,
-    onDismiss: () -> Unit,
-    onManageRules: () -> Unit
+    onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var working by remember { mutableStateOf(false) }
-    var opts by remember { mutableStateOf(vm.cleanOptions) }
-    var preview by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var speech by remember { mutableStateOf(vm.cleanOptions.speech) }
     var error by remember { mutableStateOf<String?>(null) }
-    var protectInput by remember { mutableStateOf("") }
 
-    val importProtectLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        try {
-            val text = context.contentResolver.openInputStream(uri)?.use {
-                it.readBytes().toString(Charsets.UTF_8)
-            } ?: return@rememberLauncherForActivityResult
-            val n = vm.importProtect(text, merge = true)
-            opts = vm.cleanOptions
-            vm.message = if (n > 0) "제외 단어 ${n}개로 맞춰 두었어요" else "가져올 제외 단어가 없어요"
-        } catch (e: Exception) {
-            vm.message = "제외 단어를 가져오지 못했어요: ${e.message}"
-        }
-    }
-    val exportProtectLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/plain")
-    ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        try {
-            val body = vm.exportProtectText(opts.protect)
-            context.contentResolver.openOutputStream(uri)?.use {
-                it.write(body.toByteArray(Charsets.UTF_8))
-            }
-            vm.message = "제외 단어 ${opts.protect.size}개를 내보냈어요"
-        } catch (e: Exception) {
-            vm.message = "제외 단어를 내보내지 못했어요: ${e.message}"
-        }
+    val enabled = vm.rules.count { it.enabled && !it.polish }
+    val matching = vm.rules.count {
+        it.enabled && !it.polish &&
+            (it.speech == Speech.ALL || it.speech == speech)
     }
 
-    fun runPreview() {
+    fun runApply() {
+        if (working) return
         scope.launch {
             working = true
             error = null
+            val opts = vm.cleanOptions.copy(speech = speech)
+            vm.updateCleanOptions(opts)
             val snap = getText()
             val r = withContext(Dispatchers.Default) {
                 try {
@@ -117,9 +93,8 @@ fun ApplyRulesDialog(
             working = false
             if (r.second < 0) {
                 error = "적용 중 오류가 났어요"
-                preview = null
             } else {
-                preview = r
+                onApplied(r.first, r.second)
             }
         }
     }
@@ -131,17 +106,13 @@ fun ApplyRulesDialog(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 480.dp)
+                    .heightIn(max = 360.dp)
                     .verticalScroll(rememberScrollState())
             ) {
-                val enabled = vm.rules.count { it.enabled && !it.polish }
-                val matching = vm.rules.count {
-                    it.enabled && !it.polish &&
-                        (it.speech == Speech.ALL || it.speech == opts.speech)
-                }
                 Text(
                     "켜진 규칙 $enabled 개 · 지금 말투에 해당 $matching 개\n" +
-                        "자막(srt/vtt/lrc)이면 타임스탬프·번호·헤더는 건드리지 않아요.",
+                        "자막(srt/vtt/lrc)이면 타임스탬프·번호·헤더는 건드리지 않아요.\n" +
+                        "조사 보정·압축·제외 단어는 설정·치환 규칙 관리에서 바꿉니다.",
                     fontSize = 13.sp
                 )
 
@@ -154,159 +125,31 @@ fun ApplyRulesDialog(
                 ) {
                     for (s in Speech.values()) {
                         FilterChip(
-                            selected = opts.speech == s,
-                            onClick = { opts = opts.copy(speech = s) },
+                            selected = speech == s,
+                            onClick = { speech = s },
                             label = { Text(s.ruleLabel) }
                         )
                     }
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .padding(top = 8.dp)
-                        .clickable { opts = opts.copy(fixJosa = !opts.fixJosa) }
-                ) {
-                    Checkbox(checked = opts.fixJosa, onCheckedChange = { opts = opts.copy(fixJosa = it) })
-                    Text("조사 보정", fontSize = 14.sp)
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { opts = opts.copy(compressChars = !opts.compressChars) }
-                ) {
-                    Checkbox(
-                        checked = opts.compressChars,
-                        onCheckedChange = { opts = opts.copy(compressChars = it) }
-                    )
-                    Text("글자 반복 압축 (ㅋㅋㅋㅋ→ㅋㅋ)", fontSize = 14.sp)
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { opts = opts.copy(compressWords = !opts.compressWords) }
-                ) {
-                    Checkbox(
-                        checked = opts.compressWords,
-                        onCheckedChange = { opts = opts.copy(compressWords = it) }
-                    )
-                    Text("단어 반복 압축", fontSize = 14.sp)
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { opts = opts.copy(normalize = !opts.normalize) }
-                ) {
-                    Checkbox(
-                        checked = opts.normalize,
-                        onCheckedChange = { opts = opts.copy(normalize = it) }
-                    )
-                    Text("유니코드 정규화(NFC)", fontSize = 14.sp)
-                }
-
-                // 제외 단어: 줄 단위가 아니라 단어(부분 문자열)만 보호. 치환·압축보다 우선
-                Text(
-                    "제외 단어",
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 12.dp)
-                )
-                Text(
-                    "여기 넣은 말 자체만 치환·압축에서 빼 둡니다. 그 말이 들어 있는 줄 전체가 아니라, 그 단어 구간만 지킵니다. 여러 개는 쉼표(,)로 한 번에 넣을 수 있어요.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = protectInput,
-                        onValueChange = { protectInput = it },
-                        label = { Text("제외할 단어") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        textStyle = TextStyle(fontSize = 14.sp)
-                    )
-                    TextButton(
-                        onClick = {
-                            val add = protectInput.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
-                            if (add.isNotEmpty()) {
-                                val next = opts.copy(protect = (opts.protect + add).distinct())
-                                opts = next
-                                vm.updateCleanOptions(next)
-                                protectInput = ""
-                            }
-                        }
-                    ) { Text("추가") }
-                }
-                Row(
-                    Modifier.padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    TextButton(onClick = { importProtectLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*")) }) {
-                        Text("불러오기")
-                    }
-                    TextButton(
-                        enabled = opts.protect.isNotEmpty(),
-                        onClick = { exportProtectLauncher.launch("protect-words.txt") }
-                    ) { Text("내보내기") }
-                }
-                if (opts.protect.isEmpty()) {
-                    Text(
-                        "제외 단어가 없어요",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                } else {
-                    for (w in opts.protect) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(w, modifier = Modifier.weight(1f), fontSize = 14.sp)
-                            TextButton(onClick = {
-                                val next = opts.copy(protect = opts.protect - w)
-                                opts = next
-                                vm.updateCleanOptions(next)
-                            }) { Text("지우기") }
-                        }
-                    }
-                }
-
                 if (error != null) {
-                    Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 13.sp,
-                        modifier = Modifier.padding(top = 8.dp))
-                }
-                preview?.let { (_, n) ->
                     Text(
-                        if (n == 0) "바뀌는 본문 줄이 없어요"
-                        else "${n}개 본문 줄이 바뀌어요 (저장하기 전까지는 파일에 반영되지 않아요)",
+                        error!!,
+                        color = MaterialTheme.colorScheme.error,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(top = 8.dp)
                     )
-                }
-
-                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = onManageRules) { Text("규칙 관리") }
-                    TextButton(enabled = !working && matching > 0, onClick = { runPreview() }) {
-                        Text(if (working) "계산 중…" else "미리보기")
-                    }
                 }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = !working && (preview?.second ?: 0) > 0,
-                onClick = {
-                    val p = preview ?: return@TextButton
-                    vm.updateCleanOptions(opts)
-                    onApplied(p.first, p.second)
-                }
-            ) { Text("적용") }
+                enabled = !working && matching > 0,
+                onClick = { runApply() }
+            ) { Text(if (working) "적용 중…" else "적용") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("취소") }
+            TextButton(enabled = !working, onClick = onDismiss) { Text("취소") }
         }
     )
 }
@@ -326,6 +169,8 @@ fun RulesManageDialog(
     var moreMenu by remember { mutableStateOf(false) }
     var tabName by remember { mutableStateOf("") }
     var addingTab by remember { mutableStateOf(false) }
+    var protectInput by remember { mutableStateOf("") }
+    var showProtect by remember { mutableStateOf(false) }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -352,6 +197,34 @@ fun RulesManageDialog(
             vm.message = "규칙을 내보냈어요"
         } catch (e: Exception) {
             vm.message = "내보내지 못했어요: ${e.message}"
+        }
+    }
+    val importProtectLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val text = context.contentResolver.openInputStream(uri)?.use {
+                it.readBytes().toString(Charsets.UTF_8)
+            } ?: return@rememberLauncherForActivityResult
+            val n = vm.importProtect(text, merge = true)
+            vm.message = if (n > 0) "제외 단어 ${n}개로 맞춰 두었어요" else "가져올 제외 단어가 없어요"
+        } catch (e: Exception) {
+            vm.message = "제외 단어를 가져오지 못했어요: ${e.message}"
+        }
+    }
+    val exportProtectLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val body = vm.exportProtectText()
+            context.contentResolver.openOutputStream(uri)?.use {
+                it.write(body.toByteArray(Charsets.UTF_8))
+            }
+            vm.message = "제외 단어 ${vm.cleanOptions.protect.size}개를 내보냈어요"
+        } catch (e: Exception) {
+            vm.message = "제외 단어를 내보내지 못했어요: ${e.message}"
         }
     }
 
@@ -415,6 +288,98 @@ fun RulesManageDialog(
                     }
                 }
                 TextButton(onClick = onDismiss) { Text("닫기") }
+            }
+
+            // ---- 제외 단어 (치환에서 보호할 말) ----
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .clickable { showProtect = !showProtect },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "제외 단어 (${vm.cleanOptions.protect.size})",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    if (showProtect) "접기" else "펼치기",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            if (showProtect) {
+                Text(
+                    "여기 넣은 말 자체만 치환·압축에서 빼 둡니다. 줄 전체가 아니라 그 단어 구간만 지킵니다. 여러 개는 쉼표(,)로 넣을 수 있어요.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = protectInput,
+                        onValueChange = { protectInput = it },
+                        label = { Text("제외할 단어") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        textStyle = TextStyle(fontSize = 14.sp)
+                    )
+                    TextButton(onClick = {
+                        val add = protectInput.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+                        if (add.isNotEmpty()) {
+                            val next = vm.cleanOptions.copy(
+                                protect = (vm.cleanOptions.protect + add).distinct()
+                            )
+                            vm.updateCleanOptions(next)
+                            protectInput = ""
+                        }
+                    }) { Text("추가") }
+                }
+                Row(
+                    Modifier.padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TextButton(onClick = {
+                        importProtectLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
+                    }) { Text("불러오기") }
+                    TextButton(
+                        enabled = vm.cleanOptions.protect.isNotEmpty(),
+                        onClick = { exportProtectLauncher.launch("protect-words.txt") }
+                    ) { Text("내보내기") }
+                }
+                if (vm.cleanOptions.protect.isEmpty()) {
+                    Text(
+                        "제외 단어가 없어요",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                } else {
+                    Column(Modifier.heightIn(max = 120.dp).verticalScroll(rememberScrollState())) {
+                        for (w in vm.cleanOptions.protect) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(w, modifier = Modifier.weight(1f), fontSize = 14.sp)
+                                TextButton(onClick = {
+                                    vm.updateCleanOptions(
+                                        vm.cleanOptions.copy(protect = vm.cleanOptions.protect - w)
+                                    )
+                                }) { Text("지우기") }
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
             }
 
             OutlinedTextField(
