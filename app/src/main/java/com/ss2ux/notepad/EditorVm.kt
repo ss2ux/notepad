@@ -227,6 +227,30 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
         return RuleStore.toTsv(list)
     }
 
+    /** 제외 단어 파일: 한 줄에 하나. # 주석·빈 줄 무시. 쉼표로도 나눔. 자막다듬기와 동일 형식. */
+    fun exportProtectText(list: List<String> = cleanOptions.protect): String =
+        list.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
+
+    fun parseProtectText(text: String): List<String> =
+        text.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .flatMap { line -> line.split(',').map { it.trim() }.filter { it.isNotEmpty() } }
+            .distinct()
+            .toList()
+
+    /**
+     * 제외 단어 가져오기.
+     * @param merge true 이면 기존 목록에 합침, false 이면 파일 내용으로 교체
+     * @return 결과 목록 크기 (메시징용)
+     */
+    fun importProtect(text: String, merge: Boolean = true): Int {
+        val incoming = parseProtectText(text)
+        if (incoming.isEmpty()) return 0
+        val next = if (merge) (cleanOptions.protect + incoming).distinct() else incoming
+        updateCleanOptions(cleanOptions.copy(protect = next))
+        return next.size
+    }
 
     private var saving = false
     private val resolver get() = getApplication<Application>().contentResolver

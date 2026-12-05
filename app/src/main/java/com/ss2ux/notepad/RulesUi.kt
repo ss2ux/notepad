@@ -64,11 +64,43 @@ fun ApplyRulesDialog(
     onDismiss: () -> Unit,
     onManageRules: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var working by remember { mutableStateOf(false) }
     var opts by remember { mutableStateOf(vm.cleanOptions) }
     var preview by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var protectInput by remember { mutableStateOf("") }
+
+    val importProtectLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val text = context.contentResolver.openInputStream(uri)?.use {
+                it.readBytes().toString(Charsets.UTF_8)
+            } ?: return@rememberLauncherForActivityResult
+            val n = vm.importProtect(text, merge = true)
+            opts = vm.cleanOptions
+            vm.message = if (n > 0) "제외 단어 ${n}개로 맞춰 두었어요" else "가져올 제외 단어가 없어요"
+        } catch (e: Exception) {
+            vm.message = "제외 단어를 가져오지 못했어요: ${e.message}"
+        }
+    }
+    val exportProtectLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val body = vm.exportProtectText(opts.protect)
+            context.contentResolver.openOutputStream(uri)?.use {
+                it.write(body.toByteArray(Charsets.UTF_8))
+            }
+            vm.message = "제외 단어 ${opts.protect.size}개를 내보냈어요"
+        } catch (e: Exception) {
+            vm.message = "제외 단어를 내보내지 못했어요: ${e.message}"
+        }
+    }
 
     fun runPreview() {
         scope.launch {
@@ -169,29 +201,78 @@ fun ApplyRulesDialog(
                     Text("유니코드 정규화(NFC)", fontSize = 14.sp)
                 }
 
-                // 제외 단어: 치환·압축보다 우선. 해당 말이 들어 있는 구간은 절대 바꾸지 않음
+                // 제외 단어: 줄 단위가 아니라 단어(부분 문자열)만 보호. 치환·압축보다 우선
                 Text(
-                    "제외 단어 (한 줄에 하나 · 이 말이 들어 있으면 치환하지 않음)",
+                    "제외 단어",
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 12.dp)
                 )
-                OutlinedTextField(
-                    value = opts.protect.joinToString("\n"),
-                    onValueChange = { raw ->
-                        val next = opts.copy(
-                            protect = raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
-                        )
-                        opts = next
-                        // 제외 목록은 적용 버튼을 누르지 않아도 바로 저장
-                        vm.updateCleanOptions(next)
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp)
-                        .heightIn(min = 56.dp, max = 120.dp),
-                    placeholder = { Text("예: 고유명사\n예: 브랜드명") },
-                    textStyle = TextStyle(fontSize = 14.sp)
+                Text(
+                    "여기 넣은 말 자체만 치환·압축에서 빼 둡니다. 그 말이 들어 있는 줄 전체가 아니라, 그 단어 구간만 지킵니다. 여러 개는 쉼표(,)로 한 번에 넣을 수 있어요.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = protectInput,
+                        onValueChange = { protectInput = it },
+                        label = { Text("제외할 단어") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        textStyle = TextStyle(fontSize = 14.sp)
+                    )
+                    TextButton(
+                        onClick = {
+                            val add = protectInput.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+                            if (add.isNotEmpty()) {
+                                val next = opts.copy(protect = (opts.protect + add).distinct())
+                                opts = next
+                                vm.updateCleanOptions(next)
+                                protectInput = ""
+                            }
+                        }
+                    ) { Text("추가") }
+                }
+                Row(
+                    Modifier.padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TextButton(onClick = { importProtectLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*")) }) {
+                        Text("불러오기")
+                    }
+                    TextButton(
+                        enabled = opts.protect.isNotEmpty(),
+                        onClick = { exportProtectLauncher.launch("protect-words.txt") }
+                    ) { Text("내보내기") }
+                }
+                if (opts.protect.isEmpty()) {
+                    Text(
+                        "제외 단어가 없어요",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                } else {
+                    for (w in opts.protect) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(w, modifier = Modifier.weight(1f), fontSize = 14.sp)
+                            TextButton(onClick = {
+                                val next = opts.copy(protect = opts.protect - w)
+                                opts = next
+                                vm.updateCleanOptions(next)
+                            }) { Text("지우기") }
+                        }
+                    }
+                }
 
                 if (error != null) {
                     Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 13.sp,
