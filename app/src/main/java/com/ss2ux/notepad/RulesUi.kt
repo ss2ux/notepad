@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -167,6 +168,30 @@ fun ApplyRulesDialog(
                     )
                     Text("유니코드 정규화(NFC)", fontSize = 14.sp)
                 }
+
+                // 제외 단어: 치환·압축보다 우선. 해당 말이 들어 있는 구간은 절대 바꾸지 않음
+                Text(
+                    "제외 단어 (한 줄에 하나 · 이 말이 들어 있으면 치환하지 않음)",
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
+                OutlinedTextField(
+                    value = opts.protect.joinToString("\n"),
+                    onValueChange = { raw ->
+                        val next = opts.copy(
+                            protect = raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+                        )
+                        opts = next
+                        // 제외 목록은 적용 버튼을 누르지 않아도 바로 저장
+                        vm.updateCleanOptions(next)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .heightIn(min = 56.dp, max = 120.dp),
+                    placeholder = { Text("예: 고유명사\n예: 브랜드명") },
+                    textStyle = TextStyle(fontSize = 14.sp)
+                )
 
                 if (error != null) {
                     Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 13.sp,

@@ -341,7 +341,23 @@ class EditorVm(app: Application) : AndroidViewModel(app) {
         tabsEpoch++
     }
 
+    /**
+     * 파일 관리자 등에서 들어온 열기 요청.
+     * Activity 가 바로 open 하면 화면의 EditText 내용이 아직 탭에 안 담긴 채
+     * 새 탭으로 넘어가 이전 탭 내용이 예전 캐시로 덮일 수 있다.
+     * 그래서 URI 만 남겨 두고, 화면이 stash 한 뒤 consumePendingOpen 으로 연다.
+     */
+    var pendingOpenUri by mutableStateOf<Uri?>(null)
+        private set
+
     fun openFromIntent(u: Uri) {
+        pendingOpenUri = u
+    }
+
+    /** 화면이 현재 탭을 stash 한 뒤 호출. pending 이 있으면 새 탭으로 연다. */
+    fun consumePendingOpen() {
+        val u = pendingOpenUri ?: return
+        pendingOpenUri = null
         viewModelScope.launch { open(u, newTab = true) }
     }
 

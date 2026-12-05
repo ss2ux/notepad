@@ -2,6 +2,8 @@ package com.ss2ux.notepad
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -113,7 +115,55 @@ private var lastEnds = ""
 private var lastKeepEmpty = false
 
 @Composable
-private fun SymbolChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun PresetEditDialog(
+    initial: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var draft by remember(initial) { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("기호 편집") },
+        text = {
+            Column {
+                Text(
+                    "이 자리의 빠른 입력 기호를 바꿉니다. 비우면 버튼이 빠집니다.",
+                    fontSize = 13.sp
+                )
+                BasicTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                    singleLine = true,
+                    textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 18.sp),
+                    decorationBox = { inner ->
+                        if (draft.isEmpty()) Text("기호 입력", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        inner()
+                    }
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(draft.trim()) }) { Text("확인") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("취소") }
+        }
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SymbolChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
+) {
     Box(
         modifier = Modifier
             .padding(end = 6.dp)
@@ -122,7 +172,10 @@ private fun SymbolChip(label: String, selected: Boolean, onClick: () -> Unit) {
                 if (selected) MaterialTheme.colorScheme.primaryContainer
                 else MaterialTheme.colorScheme.surfaceVariant
             )
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -148,10 +201,41 @@ fun LineRemoveDialog(
     var keepEmpty by remember { mutableStateOf(lastKeepEmpty) }
     var scan by remember { mutableStateOf<LineRemover.Scan?>(null) }
     var working by remember { mutableStateOf(false) }
+    // 프리셋은 앱 세션 동안 유지. 길게 눌러 사용자가 다른 기호로 바꿀 수 있음
+    var startPresets by remember { mutableStateOf(LineRemover.START_PRESETS.toList()) }
+    var endPresets by remember { mutableStateOf(LineRemover.END_PRESETS.toList()) }
+    // 편집 중인 프리셋: which=true 시작 / false 끝, index, 현재 값
+    var editingPreset by remember { mutableStateOf<Triple<Boolean, Int, String>?>(null) }
 
     val starts = LineRemover.parse(startsStr)
     val ends = LineRemover.parse(endsStr)
     val found = scan
+
+    // 프리셋 기호 편집 다이얼로그 (길게 누르기)
+    val editTarget = editingPreset
+    if (editTarget != null) {
+        val (isStart, idx, current) = editTarget
+        PresetEditDialog(
+            initial = current,
+            onDismiss = { editingPreset = null },
+            onConfirm = { next ->
+                if (isStart) {
+                    val list = startPresets.toMutableList()
+                    if (idx in list.indices) {
+                        if (next.isEmpty()) list.removeAt(idx) else list[idx] = next
+                        startPresets = list
+                    }
+                } else {
+                    val list = endPresets.toMutableList()
+                    if (idx in list.indices) {
+                        if (next.isEmpty()) list.removeAt(idx) else list[idx] = next
+                        endPresets = list
+                    }
+                }
+                editingPreset = null
+            }
+        )
+    }
 
     if (found != null) {
         // ---- 2단계: 확인 ----
@@ -232,13 +316,24 @@ fun LineRemoveDialog(
                         inner()
                     }
                 )
+                Text(
+                    "버튼을 짧게 누르면 넣고 빼고, 길게 누르면 기호를 바꿀 수 있어요.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
                 Row(
                     Modifier
                         .padding(top = 6.dp)
                         .horizontalScroll(rememberScrollState())
                 ) {
-                    for (sym in LineRemover.START_PRESETS) {
-                        SymbolChip(sym, sym in starts) { startsStr = LineRemover.toggle(startsStr, sym) }
+                    startPresets.forEachIndexed { i, sym ->
+                        SymbolChip(
+                            label = sym,
+                            selected = sym in starts,
+                            onClick = { startsStr = LineRemover.toggle(startsStr, sym) },
+                            onLongClick = { editingPreset = Triple(true, i, sym) }
+                        )
                     }
                 }
 
@@ -263,8 +358,13 @@ fun LineRemoveDialog(
                         .padding(top = 6.dp)
                         .horizontalScroll(rememberScrollState())
                 ) {
-                    for (sym in LineRemover.END_PRESETS) {
-                        SymbolChip(sym, sym in ends) { endsStr = LineRemover.toggle(endsStr, sym) }
+                    endPresets.forEachIndexed { i, sym ->
+                        SymbolChip(
+                            label = sym,
+                            selected = sym in ends,
+                            onClick = { endsStr = LineRemover.toggle(endsStr, sym) },
+                            onLongClick = { editingPreset = Triple(false, i, sym) }
+                        )
                     }
                 }
 

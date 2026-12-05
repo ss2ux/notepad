@@ -554,6 +554,15 @@ fun EditorScreen(vm: EditorVm, onExit: () -> Unit) {
         }
     }
 
+    // 파일 관리자(다른 탐색기)에서 열기: Activity 가 URI 만 넘기므로
+    // 여기서 현재 탭 EditText 를 stash 한 뒤 새 탭으로 연다. 다른 탭은 건드리지 않음.
+    LaunchedEffect(vm.pendingOpenUri) {
+        if (vm.pendingOpenUri != null) {
+            vm.stash(edit.text.toString(), edit.selectionStart, edit.selectionEnd, edit.scrollY)
+            vm.consumePendingOpen()
+        }
+    }
+
     val openLauncher = rememberLauncherForActivityResult(OpenDocumentRw()) { u ->
         if (u != null) scope.launch {
             // 현재 탭 상태 보존 후 새 탭으로 연다
