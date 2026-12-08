@@ -2,6 +2,9 @@ package com.ss2ux.notepad
 
 import java.text.Normalizer
 
+// Cleaner / Rule / CleanOptions / CleanTrace 와 Josa.kt · Speech.kt · SubtitleDoc.kt 는
+// subclean 의 같은 이름 파일과 로직을 맞춰 둔다. 한쪽을 고치면 다른 쪽도 같이 고칠 것.
+
 /** 치환 규칙 한 줄. 찾을 말이 정규식이면 regex = true */
 data class Rule(
     val id: Long,
@@ -23,7 +26,7 @@ data class CleanOptions(
     val compressWords: Boolean = true, // 응 응 응 응 응 -> 응 응
     val compressUnits: Boolean = false, // 하하하하 하하... 같은 2~4글자 덩어리 반복 (띄어쓰기 없는 중/일어용, 실험적)
     val fixJosa: Boolean = true,       // 치환 뒤 조사 보정: 철수가 -> (영수로 바꾸면) 영수가, (민철로 바꾸면) 민철이
-    val protect: List<String> = emptyList(), // 제외 단어: 해당 단어(부분 문자열)만 보호. 줄 전체가 아니라 그 말 자체는 규칙·압축에 안 바뀜
+    val protect: List<String> = emptyList(), // 제외 단어: 일치하는 부분 문자열만 보호(규칙·압축 대상에서 뺌). 줄 전체가 아님
     val polishMode: Boolean = false,   // 다듬기 모드: 켜면 1차 후 DeepL 반영 시 사라진 한글 줄 변경 확인
     val polishExclude: List<String> = emptyList(), // 다듬기 제외: 줄 변경 검색에서 빼는 단어 (다듬기 모드일 때만)
     val speech: Speech = Speech.ALL    // 지금 고른 말투 (다듬기 탭 위쪽 칩). 이 말투와 공통 규칙만 적용한다
