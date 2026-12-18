@@ -166,11 +166,11 @@ fun RulesManageDialog(
     var editing by remember { mutableStateOf<Rule?>(null) }
     var deleting by remember { mutableStateOf<Rule?>(null) }
     var sortMenu by remember { mutableStateOf(false) }
-    var moreMenu by remember { mutableStateOf(false) }
     var tabName by remember { mutableStateOf("") }
     var addingTab by remember { mutableStateOf(false) }
     var protectInput by remember { mutableStateOf("") }
     var showProtect by remember { mutableStateOf(false) }
+    var showChainList by remember { mutableStateOf(false) }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -262,32 +262,48 @@ fun RulesManageDialog(
                 .padding(16.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("치환 규칙", fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
-                TextButton(onClick = { adding = true }) { Text("추가") }
-                Box {
-                    TextButton(onClick = { moreMenu = true }) { Text("더보기") }
-                    DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text("규칙 가져오기 (TSV)") },
-                            onClick = {
-                                moreMenu = false
-                                importLauncher.launch(arrayOf("text/*", "text/tab-separated-values", "*/*"))
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("규칙 내보내기 (TSV)") },
-                            onClick = {
-                                moreMenu = false
-                                exportLauncher.launch("치환규칙.tsv")
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("탭 추가") },
-                            onClick = { moreMenu = false; addingTab = true }
-                        )
-                    }
-                }
+                Text(
+                    "치환 규칙",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
                 TextButton(onClick = onDismiss) { Text("닫기") }
+            }
+
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                label = { Text("규칙 검색") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+            )
+
+            Row(
+                Modifier
+                    .padding(top = 4.dp)
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = { adding = true }) { Text("규칙 추가") }
+                TextButton(onClick = {
+                    importLauncher.launch(arrayOf("text/*", "text/tab-separated-values", "*/*"))
+                }) { Text("가져오기") }
+                TextButton(onClick = { exportLauncher.launch("치환규칙.tsv") }) { Text("내보내기") }
+                FilterChip(
+                    selected = vm.cleanOptions.chainReplace,
+                    onClick = {
+                        vm.updateCleanOptions(
+                            vm.cleanOptions.copy(chainReplace = !vm.cleanOptions.chainReplace)
+                        )
+                    },
+                    label = {
+                        Text(if (vm.cleanOptions.chainReplace) "연쇄 치환 ON" else "연쇄 치환 OFF")
+                    }
+                )
             }
 
             // ---- 제외 단어 (치환에서 보호할 말) ----
@@ -302,6 +318,7 @@ fun RulesManageDialog(
                     "제외 단어 (${vm.cleanOptions.protect.size})",
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
@@ -382,16 +399,6 @@ fun RulesManageDialog(
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
             }
 
-            OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                label = { Text("규칙 검색") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp)
-            )
-
             Row(
                 Modifier
                     .padding(top = 8.dp)
@@ -403,18 +410,30 @@ fun RulesManageDialog(
                     FilterChip(
                         selected = filter == i,
                         onClick = { filter = i },
-                        label = { Text(label) }
+                        label = { Text(label, maxLines = 1, softWrap = false) }
                     )
+                }
+                TextButton(onClick = { addingTab = true }) { Text("+ 탭", maxLines = 1, softWrap = false) }
+            }
+
+            Row(
+                Modifier.padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = { showChainList = true }) { Text("연쇄 치환 목록") }
+                TextButton(onClick = { showProtect = true }) {
+                    Text(if (vm.cleanOptions.protect.isEmpty()) "제외 단어" else "제외 단어 ${vm.cleanOptions.protect.size}")
                 }
             }
 
             Row(
-                Modifier.padding(top = 8.dp),
+                Modifier.padding(top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     "규칙 ${vm.rules.size}개 (켜짐 ${vm.rules.count { it.enabled }}개) · 표시 ${shown.size}개",
                     fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
                 )
                 Box {
@@ -462,6 +481,16 @@ fun RulesManageDialog(
         }
     }
 
+    if (showChainList) {
+        NotepadChainListDialog(
+            rules = vm.rules,
+            chainEnabled = vm.cleanOptions.chainReplace,
+            onToggleChain = { vm.updateCleanOptions(vm.cleanOptions.copy(chainReplace = it)) },
+            onToggleRule = { r, on -> vm.updateRule(r.copy(enabled = on)) },
+            onEditRule = { r -> showChainList = false; editing = r },
+            onClose = { showChainList = false }
+        )
+    }
     if (adding) {
         RuleEditDialog(
             initial = null,
@@ -548,7 +577,12 @@ private fun RuleRow(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Switch(checked = rule.enabled, onCheckedChange = onToggle)
             Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                Text(rule.find, fontWeight = FontWeight.Medium, maxLines = 2)
+                Text(
+                    rule.find,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 Text(
                     "→ ${rule.replace.ifEmpty { "(삭제)" }}",
                     fontSize = 13.sp,
@@ -666,4 +700,126 @@ private fun RuleEditDialog(
             TextButton(onClick = onDismiss) { Text("취소") }
         }
     )
+}
+
+@Composable
+private fun NotepadChainListDialog(
+    rules: List<Rule>,
+    chainEnabled: Boolean,
+    onToggleChain: (Boolean) -> Unit,
+    onToggleRule: (Rule, Boolean) -> Unit,
+    onEditRule: (Rule) -> Unit,
+    onClose: () -> Unit
+) {
+    val chains = remember(rules) { buildNotepadChainGroups(rules) }
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth(0.96f)
+                .fillMaxHeight(0.85f)
+                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp))
+                .padding(16.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "연쇄 치환 목록",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = onClose) { Text("닫기") }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(vertical = 8.dp)
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("연쇄 치환", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                    Text(
+                        if (chainEnabled) "A→B→C 가 한 번에 이어져요 (최대 ${Cleaner.MAX_PASSES}패스)"
+                        else "한 패스만 적용해요 (A→B 만)",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = chainEnabled, onCheckedChange = onToggleChain)
+            }
+            HorizontalDivider()
+            Text(
+                if (chains.isEmpty()) "이어지는 규칙이 없어요."
+                else "바꿀 말이 다음 규칙의 찾을 말로 이어지는 그룹이에요. 스위치로 연쇄를 끊을 수 있어요.",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(chains, key = { it.joinToString(",") { r -> r.id.toString() } }) { group ->
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+                            .padding(12.dp)
+                    ) {
+                        Text(
+                            group.joinToString(" → ") { it.find } + " → " + group.last().replace.ifEmpty { "(삭제)" },
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        for (r in group) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp)
+                            ) {
+                                Switch(checked = r.enabled, onCheckedChange = { onToggleRule(r, it) })
+                                Column(
+                                    Modifier
+                                        .weight(1f)
+                                        .clickable { onEditRule(r) }
+                                        .padding(start = 8.dp)
+                                ) {
+                                    Text(
+                                        "${r.find} → ${r.replace.ifEmpty { "(삭제)" }}",
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun buildNotepadChainGroups(rules: List<Rule>): List<List<Rule>> {
+    val plain = rules.filter { !it.regex && it.find.isNotEmpty() && it.replace.isNotEmpty() }
+    val byFind = plain.groupBy { it.find }
+    val involved = HashSet<Long>()
+    val groups = ArrayList<List<Rule>>()
+    for (start in plain) {
+        if (start.id in involved) continue
+        if (byFind[start.replace].isNullOrEmpty()) continue
+        val chain = ArrayList<Rule>()
+        var cur: Rule? = start
+        val seen = HashSet<Long>()
+        while (cur != null && cur.id !in seen) {
+            seen.add(cur.id)
+            chain.add(cur)
+            cur = byFind[cur.replace].orEmpty().firstOrNull { it.id !in seen }
+        }
+        if (chain.size >= 2) {
+            chain.forEach { involved.add(it.id) }
+            groups.add(chain)
+        }
+    }
+    return groups
 }

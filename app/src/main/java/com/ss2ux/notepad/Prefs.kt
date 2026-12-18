@@ -41,6 +41,7 @@ class Prefs(context: Context) {
         compressWords = p.getBoolean(KEY_COMPRESS_WORDS, true),
         compressUnits = p.getBoolean(KEY_COMPRESS_UNITS, false),
         fixJosa = p.getBoolean(KEY_FIX_JOSA, true),
+        chainReplace = p.getBoolean(KEY_CHAIN_REPLACE, true),
         protect = p.getString(KEY_PROTECT, "")!!.split('\n').map { it.trim() }.filter { it.isNotEmpty() },
         polishMode = false,
         polishExclude = emptyList(),
@@ -56,6 +57,7 @@ class Prefs(context: Context) {
             .putBoolean(KEY_COMPRESS_WORDS, o.compressWords)
             .putBoolean(KEY_COMPRESS_UNITS, o.compressUnits)
             .putBoolean(KEY_FIX_JOSA, o.fixJosa)
+            .putBoolean(KEY_CHAIN_REPLACE, o.chainReplace)
             .putString(KEY_PROTECT, o.protect.joinToString("\n"))
             .putString(KEY_SPEECH, o.speech.name)
             .apply()
@@ -75,6 +77,7 @@ class Prefs(context: Context) {
         private const val KEY_COMPRESS_WORDS = "clean_compress_words"
         private const val KEY_COMPRESS_UNITS = "clean_compress_units"
         private const val KEY_FIX_JOSA = "clean_fix_josa"
+        private const val KEY_CHAIN_REPLACE = "clean_chain_replace"
         private const val KEY_PROTECT = "clean_protect"
         private const val KEY_SPEECH = "clean_speech"
     }
